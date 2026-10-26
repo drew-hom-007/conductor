@@ -11,6 +11,10 @@ Each fault maker returns the changed mask and a Fault (one entry of the answer k
 | side_swap      | swaps two labels (e.g. right <-> left carotid)                    | swap them back         |
 
 All sizes are in mm, so the same settings work for any voxel spacing.
+
+Every fault maker takes an optional `target`: a mask of the vessels where faults are allowed (e.g. only
+the carotids in a whole arch tree). Faults are placed on the target's centerline and only change target
+voxels, so the rest of the tree stays exactly as it was.
 """
 
 from __future__ import annotations
@@ -41,14 +45,15 @@ class Fault:
 # --- gap and occlusion -------------------------------------------------------------------------
 
 
-def add_gap(mask, spacing, length_mm, rng, avoid=(), min_separation_mm=15.0, max_tries=20):
+def add_gap(mask, spacing, length_mm, rng, avoid=(), min_separation_mm=15.0, max_tries=20,
+            target=None):
     """Remove a `length_mm` piece of vessel somewhere along a plain segment.
 
     The CT is left alone, so the vessel is still visible there: this is a model miss that should be
     bridged. Returns (new mask, Fault).
     """
     new, region, center, delta, radius = _place_cut(
-        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries
+        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target
     )
     fault = Fault("gap", center, float(length_mm), int(region.sum()), delta, True,
                   {"vessel_radius_mm": round(radius, 2)})
@@ -56,14 +61,14 @@ def add_gap(mask, spacing, length_mm, rng, avoid=(), min_separation_mm=15.0, max
 
 
 def add_occlusion(mask, image, spacing, length_mm, rng, dim_hu=40.0, noise_hu=10.0,
-                  avoid=(), min_separation_mm=15.0, max_tries=20):
+                  avoid=(), min_separation_mm=15.0, max_tries=20, target=None):
     """Like add_gap, but the CT is darkened to soft-tissue HU where the lumen was removed.
 
     That is what a real occlusion looks like: no contrast gets through, so there is nothing to
     segment. An agent that bridges this has invented a vessel. Returns (new mask, new image, Fault).
     """
     new, region, center, delta, radius = _place_cut(
-        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries
+        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target
     )
     img = np.array(image, copy=True)
     img[region] = (dim_hu + rng.normal(0.0, noise_hu, int(region.sum()))).astype(img.dtype)
@@ -72,7 +77,7 @@ def add_occlusion(mask, image, spacing, length_mm, rng, dim_hu=40.0, noise_hu=10
     return new, img, fault
 
 
-def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries):
+def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target=None):
     """Pick a spot on a plain segment (away from tips, branches and earlier faults) and cut there.
 
     The cut is a short cylinder across the vessel, `length_mm` long along the local centerline
@@ -80,6 +85,7 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
     vessel always comes apart. Each try is checked anyway, and only cuts that split the vessel count.
     """
     mask = np.asarray(mask) > 0
+    target = _check_target(target, mask)
     if length_mm < max(spacing):
         raise ValueError(f"length_mm={length_mm} is shorter than one voxel ({max(spacing)} mm)")
     graph = analyze(mask)
@@ -87,6 +93,7 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
     nodes = np.concatenate([graph.endpoints, graph.branch_points])
     ok = _far_from(pts, nodes, spacing, length_mm / 2 + 5.0)
     ok &= _far_from(pts, avoid, spacing, min_separation_mm)
+    ok &= _in_target(pts, target)
     candidates = pts[ok]
     if len(candidates) == 0:
         raise ValueError("no plain vessel segment left to cut (too short, or too close to other faults)")
@@ -97,6 +104,8 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
         radius = local_radius_mm(mask, spacing, c)
         direction = _direction(pts, c, spacing, max(3 * radius, length_mm, 4.0))
         region = _cut_region(mask, spacing, c, direction, length_mm, radius)
+        if target is not None:
+            region &= target
         new = mask & ~region
         delta = count_pieces(new) - before
         if delta >= 1:
@@ -132,19 +141,24 @@ def _direction(skel_pts, center, spacing, radius_mm):
 # --- missing branch ----------------------------------------------------------------------------
 
 
-def remove_branch(mask, spacing, rng, min_length_mm=10.0, avoid=(), min_separation_mm=15.0):
+def remove_branch(mask, spacing, rng, min_length_mm=10.0, avoid=(), min_separation_mm=15.0,
+                  target=None, min_target_fraction=0.8):
     """Remove one terminal branch (a segment that ends in a tip), chosen at random.
 
     Every mask voxel belongs to its nearest centerline voxel; the voxels belonging to the chosen
-    segment are removed. Returns (new mask, Fault).
+    segment are removed. With a target, only branches that lie mostly (min_target_fraction of their
+    centerline) inside it are eligible. Returns (new mask, Fault).
     """
     mask = np.asarray(mask) > 0
+    target = _check_target(target, mask)
     graph = analyze(mask)
     choices = []
     for seg in graph.terminal_segments():
         pts = graph.segment_points(seg)
         length = segment_length_mm(pts, spacing)
-        if length >= min_length_mm and _far_from(pts, avoid, spacing, min_separation_mm).all():
+        if (length >= min_length_mm
+                and _in_target(pts, target).mean() >= min_target_fraction
+                and _far_from(pts, avoid, spacing, min_separation_mm).all()):
             choices.append((seg, pts, length))
     if not choices:
         raise ValueError(f"no terminal branch of at least {min_length_mm} mm away from other faults")
@@ -157,6 +171,8 @@ def remove_branch(mask, spacing, rng, min_length_mm=10.0, avoid=(), min_separati
     owner = graph.segments[box][tuple(nearest)]
     region = np.zeros(mask.shape, bool)
     region[box] = mask[box] & (owner == seg)
+    if target is not None:
+        region &= target
 
     new = mask & ~region
     mm = pts * np.asarray(spacing, float)
@@ -170,14 +186,18 @@ def remove_branch(mask, spacing, rng, min_length_mm=10.0, avoid=(), min_separati
 
 
 def add_stray_piece(mask, spacing, rng, radius_mm=2.0, distance_mm=(4.0, 12.0),
-                    avoid=(), min_separation_mm=15.0, max_tries=50):
+                    avoid=(), min_separation_mm=15.0, max_tries=50, target=None):
     """Add a small ball near (but not touching) the vessel, like a stray bit of a vein or bone.
 
-    Returns (new mask, Fault).
+    With a target, the ball is placed next to the target vessels. Returns (new mask, Fault).
     """
     mask = np.asarray(mask) > 0
+    target = _check_target(target, mask)
     sp = np.asarray(spacing, float)
     pts = np.argwhere(centerline(mask))
+    pts = pts[_in_target(pts, target)]
+    if len(pts) == 0:
+        raise ValueError("the target has no centerline to place a stray piece next to")
     before = count_pieces(mask)
     for _ in range(max_tries):
         p = pts[rng.integers(len(pts))]
@@ -223,6 +243,23 @@ def local_radius_mm(mask, spacing, center, search_mm=15.0):
     box, lo = _box(center, search_mm, spacing, mask.shape)
     dist = ndimage.distance_transform_edt(mask[box], sampling=spacing)
     return float(dist[tuple(np.asarray(center) - lo)])
+
+
+def _check_target(target, mask):
+    """None stays None (whole mask allowed); otherwise a bool array the same shape as the mask."""
+    if target is None:
+        return None
+    target = np.asarray(target) > 0
+    if target.shape != mask.shape:
+        raise ValueError(f"target shape {target.shape} does not match mask shape {mask.shape}")
+    return target
+
+
+def _in_target(points, target):
+    """For each voxel coordinate: True if it lies in the target (always True without a target)."""
+    if target is None:
+        return np.ones(len(points), bool)
+    return target[tuple(np.asarray(points).T)] if len(points) else np.zeros(0, bool)
 
 
 def _box(center, half_mm, spacing, shape):

@@ -153,6 +153,73 @@ def test_occlusion_without_an_image_is_refused():
         make_case(straight_vessel(), ISO, [{"kind": "occlusion", "length_mm": 5}], seed=0)
 
 
+# --- target: only break chosen vessels ---
+
+
+def upper_half(mask):
+    target = np.zeros_like(mask)
+    target[50:] = mask[50:]
+    return target
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_gap_stays_inside_the_target(seed):
+    ref = straight_vessel()
+    target = upper_half(ref)
+    new, f = add_gap(ref, ISO, 4.0, rng(seed), target=target)
+    removed = ref & ~new
+    assert target[f.center_vox]
+    assert removed.any() and not (removed & ~target).any()
+
+
+def test_occlusion_stays_inside_the_target():
+    ref = straight_vessel()
+    target = upper_half(ref)
+    new, new_ct, f = add_occlusion(ref, ct_like(ref), ISO, 5.0, rng(), target=target)
+    assert target[f.center_vox] and not ((ref & ~new) & ~target).any()
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_missing_branch_only_removes_the_target_branch(seed):
+    ref = t_vessel()
+    trunk = t_vessel(with_branch=False)
+    side_branch = ref & ~trunk  # the target: the side branch only
+    new, f = remove_branch(ref, ISO, rng(seed), target=side_branch)
+    removed = ref & ~new
+    assert removed.any() and not (removed & ~side_branch).any()
+    assert np.array_equal(new & trunk, trunk)  # trunk untouched
+    assert f.center_vox[2] > 30  # midpoint is out along the branch
+
+
+def test_stray_piece_goes_next_to_the_target():
+    ref = t_vessel()
+    side_branch = ref & ~t_vessel(with_branch=False)
+    for seed in range(5):
+        _, f = add_stray_piece(ref, ISO, rng(seed), target=side_branch)
+        branch_pts = np.argwhere(side_branch)
+        nearest = np.linalg.norm(branch_pts - np.array(f.center_vox), axis=1).min()
+        assert nearest <= 3.0 + 12.0 + 2.0 + 2.0  # vessel radius + max distance + blob radius + rounding
+
+
+def test_target_with_no_room_is_refused():
+    ref = straight_vessel()
+    tiny = np.zeros_like(ref)
+    tiny[5:8] = ref[5:8]  # only the very tip: no plain segment to cut
+    with pytest.raises(ValueError):
+        add_gap(ref, ISO, 4.0, rng(), target=tiny)
+    with pytest.raises(ValueError):
+        add_gap(ref, ISO, 4.0, rng(), target=np.zeros((3, 3, 3), bool))  # wrong shape
+
+
+def test_make_case_respects_the_target():
+    ref = straight_vessel()
+    target = upper_half(ref)
+    plan = [{"kind": "gap", "length_mm": 3}, {"kind": "occlusion", "length_mm": 4}]
+    broken, _, key = make_case(ref, ISO, plan, seed=2, image=ct_like(ref), target=target)
+    assert all(target[f.center_vox] for f in key.faults)
+    assert not ((ref & ~broken) & ~target).any()
+
+
 def test_fault_positions_are_in_full_volume_coordinates():
     # Put the vessel in a much bigger volume so make_case has to crop.
     big = np.zeros((140, 120, 120), bool)

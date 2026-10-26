@@ -35,13 +35,14 @@ class AnswerKey:
         return cls(d["case_id"], d["seed"], tuple(d["spacing"]), faults)
 
 
-def make_case(mask, spacing, plan, seed, case_id="case_000", image=None,
+def make_case(mask, spacing, plan, seed, case_id="case_000", image=None, target=None,
               min_separation_mm=15.0, margin_mm=25.0):
     """Break a clean mask according to `plan` and return (broken mask, image, AnswerKey).
 
     plan is a list of fault settings, applied in order, e.g.
         [{"kind": "gap", "length_mm": 5}, {"kind": "stray_piece"}, {"kind": "occlusion", "length_mm": 8}]
     Faults are kept at least `min_separation_mm` apart so each one can be scored on its own.
+    `target` (optional, same shape as mask) limits where faults go, e.g. only the carotids.
     The same mask, plan and seed always give the same case.
 
     The image is only changed by occlusions. Work happens inside the mask's bounding box plus
@@ -54,11 +55,16 @@ def make_case(mask, spacing, plan, seed, case_id="case_000", image=None,
     box, lo = _crop_box(full, spacing, margin_mm)
     sub = full[box]
     sub_img = None if img is None else img[box]
+    if target is not None:
+        target = np.asarray(target) > 0
+        if target.shape != full.shape:
+            raise ValueError(f"target shape {target.shape} does not match mask shape {full.shape}")
+    sub_target = None if target is None else target[box]
 
     faults: list[Fault] = []
     for step in plan:
         params = {k: v for k, v in step.items() if k != "kind"}
-        common = {"rng": rng, "min_separation_mm": min_separation_mm,
+        common = {"rng": rng, "min_separation_mm": min_separation_mm, "target": sub_target,
                   "avoid": [f.center_vox for f in faults]}
         kind = step["kind"]
         if kind == "gap":

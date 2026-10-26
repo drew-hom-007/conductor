@@ -1,0 +1,5 @@
+# Exact strings the pre-commit hook may ignore (one per line). Only add public, non-patient values,
+# and say what each one is.
+
+# TotalSegmentator dataset v2.0.1 on Zenodo (public, CC BY 4.0)
+zenodo.org/records/10047292

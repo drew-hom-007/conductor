@@ -31,9 +31,25 @@ human to approve.
 ```python
 from conductor.benchmark import make_case
 plan = [{"kind": "gap", "length_mm": 3}, {"kind": "missing_branch"}, {"kind": "stray_piece"}]
-broken, image, key = make_case(mask, spacing, plan, seed=4, image=ct, case_id="case_001")
+broken, image, key = make_case(mask, spacing, plan, seed=4, image=ct, case_id="case_001",
+                               target=carotids)  # optional: only break these vessels
 print(key.to_json())  # what was broken, where, and what should be done about it
 ```
+
+### Public benchmark (TotalSegmentator dataset)
+
+Built from the [TotalSegmentator dataset](https://zenodo.org/records/10047292) small subset
+(CC BY 4.0; Wasserthal et al., Radiology: AI 2023). Data is downloaded, never committed.
+
+1. `examples/public_demo/select_cases.py`: keeps scans where both common carotids are labelled, at least
+   40 mm long, contrast-filled (median ≥ 200 HU) and the arch tree (aorta, trunk, subclavians, CCAs) is
+   one piece. Small subset: **13 of 102** scans pass.
+2. `examples/public_demo/make_cases.py`: four versions per scan, faults only on the CCAs:
+   gap + stray piece, occlusion + gap, one missing CCA, and an untouched control (to count false alarms).
+   **52 cases**. Case numbers are shuffled; answer keys live apart from the cases so an agent can't see them.
+
+Limitations: the dataset is resampled to 1.5 mm voxels (a CCA is ~4–5 voxels wide), and it has no
+internal/external carotid labels, so bifurcation faults aren't covered yet.
 
 ## Install (development)
 

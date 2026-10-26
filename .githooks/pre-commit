@@ -7,6 +7,18 @@ set -euo pipefail
 patterns='[0-9]{8,}|_CTA_|/data2/|/Volumes/Projects|172\.23\.[0-9]+\.[0-9]+'
 imaging='\.(nii|nii\.gz|nrrd|mha|mhd|dcm|npz|stl|vtp)$'
 
+# Remove known-safe public strings (.githooks/allowed.txt) before checking; nothing else is skipped.
+allow_file="$(git rev-parse --show-toplevel)/.githooks/allowed.txt"
+strip_allowed() {
+    if [ -f "$allow_file" ]; then
+        ALLOW_FILE="$allow_file" perl -pe 'BEGIN { open my $fh, "<", $ENV{ALLOW_FILE};
+            @allow = grep { /\S/ && !/^\s*#/ } map { chomp; $_ } <$fh>; }
+            for my $s (@allow) { s/\Q$s\E//g }'
+    else
+        cat
+    fi
+}
+
 fail=0
 while IFS= read -r f; do
     [ -z "$f" ] && continue
@@ -18,7 +30,7 @@ while IFS= read -r f; do
         fail=1
         continue
     fi
-    if hits=$(git show ":$f" | grep -nE "$patterns"); then
+    if hits=$(git show ":$f" | strip_allowed | grep -nE "$patterns"); then
         echo "BLOCKED: $f looks like it contains an ID, scan name, lab path or internal IP:"
         printf '%s\n' "$hits" | sed 's/^/    line /'
         fail=1
