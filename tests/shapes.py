@@ -21,6 +21,12 @@ def straight_vessel(radius=3.0, shape=(100, 40, 40)) -> np.ndarray:
     return capsule(shape, (5, 20, 20), (94, 20, 20), radius)
 
 
+def ct_like(mask, seed=0) -> np.ndarray:
+    """A fake contrast CT: ~350 HU inside the vessel, ~40 HU soft tissue outside, plus noise."""
+    rng = np.random.default_rng(seed)
+    return 40.0 + 310.0 * mask + rng.normal(0.0, 15.0, mask.shape)
+
+
 def t_vessel(with_branch=True, radius=3.0) -> np.ndarray:
     """A trunk with one side branch (a simple bifurcation)."""
     shape = (80, 40, 80)
