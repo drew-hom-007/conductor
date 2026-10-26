@@ -87,6 +87,8 @@ def make_case(mask, spacing, plan, seed, case_id="case_000", image=None, target=
         img[box] = sub_img
     for f in faults:  # crop coordinates -> full-volume coordinates
         f.center_vox = tuple(int(c + o) for c, o in zip(f.center_vox, lo))
+        if "ends_vox" in f.details:
+            f.details["ends_vox"] = [[int(c + o) for c, o in zip(e, lo)] for e in f.details["ends_vox"]]
     key = AnswerKey(case_id, int(seed), tuple(float(s) for s in spacing), faults)
     return out, img, key
 

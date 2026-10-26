@@ -162,24 +162,31 @@ def remove_branch(mask, spacing, rng, min_length_mm=10.0, avoid=(), min_separati
             choices.append((seg, pts, length))
     if not choices:
         raise ValueError(f"no terminal branch of at least {min_length_mm} mm away from other faults")
-    seg, pts, length = choices[rng.integers(len(choices))]
 
     box = ndimage.find_objects(mask.astype(np.uint8))[0]
     _, nearest = ndimage.distance_transform_edt(
         ~graph.skeleton[box], sampling=spacing, return_indices=True
     )
     owner = graph.segments[box][tuple(nearest)]
-    region = np.zeros(mask.shape, bool)
-    region[box] = mask[box] & (owner == seg)
-    if target is not None:
-        region &= target
-
-    new = mask & ~region
-    mm = pts * np.asarray(spacing, float)
-    mid = pts[np.argmin(np.linalg.norm(mm - mm.mean(axis=0), axis=1))]
-    fault = Fault("missing_branch", tuple(int(v) for v in mid), round(length, 2), int(region.sum()),
-                  count_pieces(new) - count_pieces(mask), True)
-    return new, fault
+    before = count_pieces(mask)
+    sp = np.asarray(spacing, float)
+    for k in rng.permutation(len(choices)):
+        seg, pts, length = choices[k]
+        region = np.zeros(mask.shape, bool)
+        region[box] = mask[box] & (owner == seg)
+        if target is not None:
+            region &= target
+        new = mask & ~region
+        if count_pieces(new) != before:
+            continue  # a missing branch must not cut the rest of the tree apart
+        mm = pts * sp
+        mid = pts[np.argmin(np.linalg.norm(mm - mm.mean(axis=0), axis=1))]
+        tip = next(p for p in graph.endpoints if graph.segments[tuple(p)] == seg)
+        far = pts[np.argmax(np.linalg.norm((pts - tip) * sp, axis=1))]
+        fault = Fault("missing_branch", tuple(int(v) for v in mid), round(length, 2), int(region.sum()),
+                      0, True, {"ends_vox": [[int(v) for v in tip], [int(v) for v in far]]})
+        return new, fault
+    raise ValueError("every candidate branch removal would split the rest of the tree")
 
 
 # --- stray piece -------------------------------------------------------------------------------

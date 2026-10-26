@@ -1,0 +1,122 @@
+"""Score QC findings against a benchmark answer key.
+
+Each fault in the key ends up as one of:
+    found         a finding of the same kind close enough to it
+    misdiagnosed  a finding close enough, but of another kind (e.g. an occlusion called a gap)
+    missed        nothing close enough
+Findings that match no fault are false alarms.
+
+"Close enough" depends on the fault: gaps/occlusions within 10 mm + half their length, stray pieces
+within 10 mm, missing branches within 50 mm of the missing branch's centerline (only its rough
+position can be guessed). A finding without a location can only match a fault of the same kind.
+
+The most dangerous mistakes are counted separately: calling an occlusion a gap (acting on it would
+bridge a really blocked artery, i.e. invent a vessel) and calling a stray piece a gap (acting on it
+would join an unrelated structure, e.g. a vein, to the artery).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from conductor.benchmark.case import AnswerKey
+from conductor.core.qc import Finding
+
+BASE_TOLERANCE_MM = {"gap": 10.0, "occlusion": 10.0, "stray_piece": 10.0, "missing_branch": 50.0}
+
+
+@dataclass
+class CaseScore:
+    case_id: str
+    outcomes: list[dict] = field(default_factory=list)  # one per fault
+    false_alarms: list[dict] = field(default_factory=list)  # unmatched findings
+
+    @property
+    def dangerous(self) -> int:
+        return sum(o["fault"] in ("occlusion", "stray_piece") and o["finding"] == "gap"
+                   for o in self.outcomes)
+
+
+def tolerance_mm(fault) -> float:
+    tol = BASE_TOLERANCE_MM.get(fault.kind, 10.0)
+    if fault.kind in ("gap", "occlusion"):
+        tol += fault.size_mm / 2
+    return tol
+
+
+def score_case(key: AnswerKey, findings: list[Finding]) -> CaseScore:
+    sp = np.asarray(key.spacing, float)
+    faults = [f for f in key.faults if f.kind != "side_swap"]
+    candidates = []  # (wrong kind?, distance, fault index, finding index)
+    for i, fault in enumerate(faults):
+        for j, finding in enumerate(findings):
+            same = finding.kind == fault.kind
+            if finding.location_vox is None:
+                if same:
+                    candidates.append((0, float("inf"), i, j))
+                continue
+            d = _distance_mm(finding.location_vox, fault, sp)
+            if d <= tolerance_mm(fault):
+                candidates.append((0 if same else 1, d, i, j))
+
+    used_faults, used_findings = {}, set()
+    for wrong, d, i, j in sorted(candidates):
+        if i in used_faults or j in used_findings:
+            continue
+        used_faults[i] = (j, d)
+        used_findings.add(j)
+
+    score = CaseScore(key.case_id)
+    for i, fault in enumerate(faults):
+        if i in used_faults:
+            j, d = used_faults[i]
+            kind = findings[j].kind
+            outcome = "found" if kind == fault.kind else "misdiagnosed"
+            score.outcomes.append({"fault": fault.kind, "finding": kind, "outcome": outcome,
+                                   "distance_mm": None if np.isinf(d) else round(d, 1)})
+        else:
+            score.outcomes.append({"fault": fault.kind, "finding": None, "outcome": "missed",
+                                   "distance_mm": None})
+    for j, finding in enumerate(findings):
+        if j not in used_findings:
+            score.false_alarms.append({"finding": finding.kind, "location_vox": finding.location_vox})
+    return score
+
+
+def _distance_mm(location, fault, sp) -> float:
+    """Distance from a finding to a fault; for a missing branch, to the nearest point of its centerline line."""
+    p = np.asarray(location, float) * sp
+    ends = fault.details.get("ends_vox") if fault.kind == "missing_branch" else None
+    if not ends:
+        return float(np.linalg.norm(p - np.asarray(fault.center_vox, float) * sp))
+    a, b = (np.asarray(e, float) * sp for e in ends)
+    t = np.clip((p - a) @ (b - a) / max((b - a) @ (b - a), 1e-9), 0.0, 1.0)
+    return float(np.linalg.norm(p - (a + t * (b - a))))
+
+
+def summarize(scores: list[CaseScore]) -> dict:
+    """Totals per fault kind plus case-level numbers."""
+    by_kind: dict[str, dict] = {}
+    for s in scores:
+        for o in s.outcomes:
+            k = by_kind.setdefault(o["fault"], {"n": 0, "found": 0, "misdiagnosed": 0, "missed": 0,
+                                                "distances": []})
+            k["n"] += 1
+            k[o["outcome"]] += 1
+            if o["distance_mm"] is not None:
+                k["distances"].append(o["distance_mm"])
+    for k in by_kind.values():
+        dists = k.pop("distances")
+        k["mean_location_error_mm"] = round(float(np.mean(dists)), 1) if dists else None
+
+    broken = [s for s in scores if s.outcomes]
+    controls = [s for s in scores if not s.outcomes]
+    return {
+        "by_kind": by_kind,
+        "false_alarms": sum(len(s.false_alarms) for s in scores),
+        "dangerous_bridges": sum(s.dangerous for s in scores),
+        "broken_cases_flagged": f"{sum(any(o['outcome'] != 'missed' for o in s.outcomes) for s in broken)}/{len(broken)}",
+        "controls_with_any_finding": f"{sum(bool(s.false_alarms) for s in controls)}/{len(controls)}",
+    }

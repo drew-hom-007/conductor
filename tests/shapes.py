@@ -27,6 +27,24 @@ def ct_like(mask, seed=0) -> np.ndarray:
     return 40.0 + 310.0 * mask + rng.normal(0.0, 15.0, mask.shape)
 
 
+# Array axis 0 = head-foot (higher index = closer to the head), axis 2 = left-right.
+HEAD_UP_AFFINE = np.array([[0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 1]], float)
+
+
+def fork(radius=3.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A trunk that splits into two branches running up toward the head (like the two carotids).
+
+    Returns (whole fork, low-x branch, high-x branch); use with HEAD_UP_AFFINE. With that affine,
+    higher axis-2 index = patient's left (RAS), so the high-x branch is the left one.
+    """
+    shape = (100, 40, 80)
+    trunk = capsule(shape, (5, 20, 40), (40, 20, 40), radius)
+    a = capsule(shape, (40, 20, 40), (90, 20, 15), radius)
+    b = capsule(shape, (40, 20, 40), (90, 20, 65), radius)
+    whole = trunk | a | b
+    return whole, a & ~trunk & ~b, b & ~trunk & ~a
+
+
 def t_vessel(with_branch=True, radius=3.0) -> np.ndarray:
     """A trunk with one side branch (a simple bifurcation)."""
     shape = (80, 40, 80)

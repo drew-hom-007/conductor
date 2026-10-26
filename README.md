@@ -7,7 +7,8 @@ A broken vessel can't be measured or simulated. `conductor` is a fixed workflow 
 when quality control fails: it diagnoses the break, proposes a repair, checks the repair, and queues it for a
 human to approve.
 
-> Status: early work in progress. Done: core metrics (step 1) and the broken-vessel benchmark generator (step 2).
+> Status: early work in progress. Done: core metrics (step 1), the broken-vessel benchmark (step 2),
+> and a rule-based QC check scored against it (step 3).
 
 ## What's here so far
 
@@ -17,6 +18,8 @@ human to approve.
 | `conductor.core.cldice` | Dice and clDice (centerline Dice) | Dice barely notices a small gap; neither does clDice. Piece counts do |
 | `conductor.core.skeleton` | Centerline map: tips, branch points, segments | Needed to place faults (and later, repairs) in sensible spots |
 | `conductor.benchmark` | Breaks a clean mask on purpose (gap, occlusion, missing branch, stray piece, side swap) and writes an answer key | The test set the agent is scored on |
+| `conductor.core.qc` | Finds what is wrong with a mask without the answer: stray blobs, breaks (gap vs possible occlusion, from the CT), a missing paired branch | The deterministic baseline the agent has to beat |
+| `conductor.benchmark.score` | Matches findings to answer keys: found / misdiagnosed / missed, false alarms, dangerous calls | How every method is compared |
 
 ### Benchmark faults
 
@@ -50,6 +53,41 @@ Built from the [TotalSegmentator dataset](https://zenodo.org/records/10047292) s
 
 Limitations: the dataset is resampled to 1.5 mm voxels (a CCA is ~4–5 voxels wide), and it has no
 internal/external carotid labels, so bifurcation faults aren't covered yet.
+
+3. `examples/public_demo/run_qc.py` runs QC on `cases/` only (it never opens the keys);
+   `examples/public_demo/score_run.py` then scores the saved findings.
+
+### Results: rule-based QC (v3)
+
+QC was developed on the seed-0 set and checked on a second set built with seed 1 (same 13 scans,
+new faults). Both sets: 52 cases each (39 broken, 13 controls).
+
+| | seed 0 (development) | seed 1 (check) |
+|---|---|---|
+| Occlusions found (called occlusion) | 13/13 | 12/13 |
+| Gaps found (called gap) | 24/26 | 24/26 |
+| Stray pieces found | 11/13 | 11/13 |
+| Missing CCA found | 10/13 | 10/13 |
+| Mean location error, breaks | 1.5–1.9 mm | 1.4–1.9 mm |
+| Controls with any finding | **0/13** | **0/13** |
+| False alarms | 1 | 2 |
+| Dangerous calls (occlusion or stray called a gap) | 0 | 2 |
+| Broken cases flagged | 36/39 | 36/39 |
+| Baseline "more than one piece" (no location or diagnosis) | 26/39 | 26/39 |
+
+What the rules can't do yet (the agent's job):
+- **Strays in bright tissue.** A blob that lands in a vein or bone looks like vessel to a HU rule; both
+  dangerous calls are this. Checking it against an anatomy model (is this inside a vein?) should fix it.
+- **Missing CCA on 3 scans.** The other vessels on that side still reach about as high, so the
+  left/right height rule doesn't fire.
+- **Curved vessels.** The CT is sampled along a straight tip-to-tip line; when the carotid curves, the
+  line runs through tissue and a gap can look like an occlusion.
+
+History: the first version (v1) placed breaks by the closest surfaces. When a cut-off fragment ran next
+to another vessel, the "break" pointed into that neighbour, the same way a bright-path bridge can join a
+carotid to a subclavian. v2 joins pieces tip to tip, preferring tips that face each other, and
+compares brightness with the vessel right next to the break. v3 finds the neck's midline from the
+airway (the body often fills the whole image width, so the image centre is not the body's).
 
 ## Install (development)
 

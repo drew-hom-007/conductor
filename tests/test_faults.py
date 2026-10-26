@@ -82,6 +82,16 @@ def test_missing_branch_removes_part_of_the_tree_without_splitting_it(seed):
     assert cldice(new, ref).tsens < 0.9  # a real share of the centerline is gone
 
 
+def test_missing_branch_records_its_ends_and_never_splits_the_tree():
+    ref = t_vessel()
+    for seed in range(10):
+        new, f = remove_branch(ref, ISO, rng(seed))
+        assert count_pieces(new) == 1
+        tip, far = (np.array(e) for e in f.details["ends_vox"])
+        assert np.linalg.norm(tip - far) >= 10  # the two ends span the branch
+        assert ref[tuple(tip)] and not new[tuple(tip)]  # the tip was removed with the branch
+
+
 def test_missing_branch_needs_a_long_enough_branch():
     with pytest.raises(ValueError):
         remove_branch(t_vessel(), ISO, rng(), min_length_mm=500.0)
