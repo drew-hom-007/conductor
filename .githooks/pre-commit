@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Refuse commits that look like they contain patient data or lab-internal details.
+# Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+
+# Long digit runs (MRN/accession-like IDs), scan-file naming, lab paths and internal IPs.
+patterns='[0-9]{8,}|_CTA_|/data2/|/Volumes/Projects|172\.23\.[0-9]+\.[0-9]+'
+imaging='\.(nii|nii\.gz|nrrd|mha|mhd|dcm|npz|stl|vtp)$'
+
+fail=0
+while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    case "$f" in
+        LICENSE|.githooks/*) continue ;;  # license text; this hook's own patterns
+    esac
+    if printf '%s\n' "$f" | grep -Eiq "$imaging"; then
+        echo "BLOCKED: imaging file staged: $f"
+        fail=1
+        continue
+    fi
+    if hits=$(git show ":$f" | grep -nE "$patterns"); then
+        echo "BLOCKED: $f looks like it contains an ID, scan name, lab path or internal IP:"
+        printf '%s\n' "$hits" | sed 's/^/    line /'
+        fail=1
+    fi
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+
+if [ "$fail" -ne 0 ]; then
+    echo
+    echo "Commit stopped. Remove the data above (and use anonymous IDs like case_007)."
+    exit 1
+fi

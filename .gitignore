@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# Imaging data never goes in git (public data is downloaded by scripts instead)
+*.nii
+*.nii.gz
+*.nrrd
+*.mha
+*.mhd
+*.dcm
+*.npz
+*.stl
+*.vtp
+data/
+
+# Run outputs (audit logs, reports, figures)
+runs/
+
+# Local secrets / ID maps
+.env
+id_map*.csv
+
+.DS_Store
