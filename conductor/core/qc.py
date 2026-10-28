@@ -13,9 +13,15 @@ Three passes, each based on numbers the agent (or a person) can check:
    tip-to-tip line and compared with the vessel next to it: bright = a gap the model missed
    (bridge it); dark = the vessel may really be blocked
    (an occlusion: don't bridge, ask a clinician).
-3. Missing paired branch (optional anatomy rule, e.g. the two common carotids). Paired vessels
+3. Missing branch. With an anatomy map (e.g. TotalSegmentator) and a list of expected arteries:
+   an expected artery that is mostly (more than half) outside the mask, over at least 20 mm, is
+   missing. Without one, an optional pairing rule (e.g. the two common carotids): paired vessels
    should reach about the same height on both sides of the body. If one side stops much lower,
    a branch is missing there; its likely position is the mirror image of the other side.
+
+An anatomy map also sharpens passes 1 and 2: a piece mostly inside a vein or bone is a stray even if
+it is bright (veins and arteries have the same HU), a piece inside an artery is a fragment, and where
+the anatomy map sees artery inside a break the CT is sampled there instead of along a straight line.
 
 Fault names match conductor.benchmark so findings can be scored against answer keys.
 """
@@ -29,6 +35,7 @@ from scipy import ndimage
 from scipy.sparse.csgraph import minimum_spanning_tree
 from scipy.spatial import cKDTree
 
+from conductor.core.anatomy import AnatomyMap
 from conductor.core.connectivity import label_pieces
 from conductor.core.skeleton import analyze
 
@@ -67,13 +74,16 @@ class QCReport:
 
 
 def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False,
+               anatomy: AnatomyMap | None = None, expected_arteries=(),
                max_side_drop_mm=35.0, stray_max_mm3=300.0, dark_fraction=0.5,
                local_mm=15.0) -> QCReport:
     """Run all QC passes on a binary vessel mask. Returns a QCReport (findings in voxel coordinates).
 
     image: the CT (same shape), used to tell gaps from occlusions and fragments from strays.
-    affine: voxel -> scanner mm matrix, needed for the anatomy rule (which way is up, left, right).
-    paired_top_branches: apply the paired-branch rule (both sides should reach about the same height).
+    affine: voxel -> scanner mm matrix, needed for the pairing rule (which way is up, left, right).
+    paired_top_branches: apply the pairing rule when no anatomy map covers `expected_arteries`.
+    anatomy: label maps of the same CT (e.g. TotalSegmentator), see conductor.core.anatomy.
+    expected_arteries: structure names in `anatomy` the mask should contain (e.g. both CCAs).
     dark_fraction: "dark" = below this fraction of the median HU of the vessel within `local_mm`.
     """
     full = np.asarray(mask) > 0
@@ -84,6 +94,7 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
     box, lo = _padded_box(found[0], full.shape, pad=3)
     m = full[box]
     img = None if image is None else np.asarray(image)[box]
+    anat = None if anatomy is None else AnatomyMap({t: a[box] for t, a in anatomy.maps.items()}, anatomy.names)
 
     labels, n = label_pieces(m)
     sizes = np.bincount(labels.ravel())[1:]
@@ -99,7 +110,18 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
         piece = labels == i
         volume = float(sizes[i - 1] * np.prod(sp))
         evidence = {"volume_mm3": round(volume, 1)}
-        if img is not None:
+        kinds = {}
+        if anat is not None:
+            where = anat.describe(piece, sp)
+            kinds = where["share_by_kind"]
+            evidence["anatomy"] = {"inside": dict(list(where["inside"].items())[:3]), "share_by_kind": kinds}
+        if kinds.get("vein", 0) + kinds.get("bone", 0) >= 0.5 and kinds.get("artery", 0) < 0.2:
+            is_stray = True  # inside a vein or bone: not this artery, however bright
+            evidence["decided_by"] = "anatomy"
+        elif kinds.get("artery", 0) >= 0.5:
+            is_stray = False  # inside an artery: a cut-off piece of the tree
+            evidence["decided_by"] = "anatomy"
+        elif img is not None:
             hu = float(np.median(img[piece]))
             ref = _nearby_median(img, m & ~piece, piece, sp, local_mm + 10.0)
             ref = vessel_hu if ref is None else ref
@@ -117,10 +139,16 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
 
     # 2. breaks between vessel fragments
     if len(fragments) > 1:
-        findings += _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo)
+        artery = None if anat is None else anat.mask_of("artery")
+        findings += _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery, full.shape)
 
-    # 3. anatomy rule: paired branches reach about the same height
-    if paired_top_branches and affine is not None:
+    # 3. missing branch: from the anatomy map if it has the expected arteries, else the pairing rule
+    pieces_full = np.zeros(full.shape, np.int32)
+    pieces_full[box] = np.where(np.isin(labels, fragments), labels, 0)
+    covered = [n for n in expected_arteries if anatomy is not None and anatomy.structure(n) is not None]
+    if covered:
+        findings += _missing_from_anatomy(pieces_full, anatomy, covered, sp)
+    elif paired_top_branches and affine is not None:
         f = _missing_paired_branch(np.isin(labels, fragments), sp, affine,
                                    None if image is None else np.asarray(image), lo, max_side_drop_mm)
         if f is not None:
@@ -129,14 +157,30 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
     return QCReport(int(n), None if vessel_hu is None else round(vessel_hu, 1), findings)
 
 
-def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo) -> list[Finding]:
+def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=None,
+            full_shape=None) -> list[Finding]:
     """Join fragments tip to tip (minimum spanning tree); describe each jump."""
     graph = analyze(m)
     tip_owner = labels[tuple(graph.endpoints.T)] if len(graph.endpoints) else np.zeros(0, int)
     tips = {}
     for i in fragments:
         t = graph.endpoints[tip_owner == i]
+        if full_shape is not None and len(t):
+            # Where the scan's field of view cuts a vessel, its end is the edge of the image, not a break.
+            inside = t[~_at_border(t + lo, full_shape, sp)]
+            if not len(inside):
+                # Every end is at the image edge (its other end has no clean skeleton tip): use the
+                # centerline point farthest from the edge ends, i.e. the far end of the piece.
+                skel = np.argwhere(graph.skeleton & (labels == i))
+                if len(skel):
+                    far = cKDTree(t * sp).query(skel * sp)[0]
+                    inside = skel[[int(np.argmax(far))]]
+            t = inside if len(inside) else t
         tips[i] = t if len(t) else np.round([ndimage.center_of_mass(labels == i)]).astype(int)
+
+    # With an anatomy map, a real break runs through artery; a jump to a neighbouring vessel crosses
+    # other tissue. The share of the straight path outside mask + artery raises the cost (x1 to x3).
+    path_ok = None if artery is None else m | ndimage.binary_dilation(artery)
 
     # Which way each tip points (out of its piece, along the centerline). Across a real break the two
     # tips face each other; two vessels ending side by side point the same way, not at each other.
@@ -157,13 +201,13 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo) -> list[
     for a in range(k):
         for b in range(a + 1, k):
             fa, fb = fragments[a], fragments[b]
-            options = [_tip_to_tip(tips[fa], outward[fa], tips[fb], outward[fb], sp)]
+            options = [_tip_to_tip(tips[fa], outward[fa], tips[fb], outward[fb], sp, path_ok)]
             # A stump may have no tip of its own (its end merged into a branch point), so a tip may
             # also land on the other piece's centerline, at 1.5x the cost of a clean tip-to-tip match.
             for (t, o, other), flip in (((tips[fa], outward[fa], skel_pts[fb]), False),
                                         ((tips[fb], outward[fb], skel_pts[fa]), True)):
                 if len(other):
-                    cost, p, q = _tip_to_centerline(t, o, other, sp)
+                    cost, p, q = _tip_to_centerline(t, o, other, sp, path_ok)
                     options.append((cost, q, p) if flip else (cost, p, q))
             cost, ea, eb = min(options, key=lambda x: x[0])
             dist[a, b] = max(cost, 1e-6)  # 0 would mean "no edge" to the spanning tree
@@ -177,18 +221,64 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo) -> list[
         ea, eb = pairs[(a, b)]
         tip_mm = float(np.linalg.norm((ea - eb) * sp))
         gap_mm = max(tip_mm - radius[tuple(ea)] - radius[tuple(eb)], 0.0)
-        evidence = {"tip_distance_mm": round(tip_mm, 1)}
+        evidence = {"tip_distance_mm": round(tip_mm, 1),
+                    "tips_vox": [list(_tup(ea + lo)), list(_tup(eb + lo))]}
         kind = "gap"
+        in_gap = None
+        if artery is not None:  # artery the anatomy map sees inside the break, outside the mask
+            mid = (ea + eb) / 2
+            pts = np.argwhere(artery & ~m)
+            if len(pts):
+                near = np.linalg.norm((pts - mid) * sp, axis=1) <= tip_mm / 2 + 1.0
+                in_gap = pts[near]
+            evidence["anatomy_artery_voxels_in_gap"] = 0 if in_gap is None else int(len(in_gap))
         if img is not None:
             both = (labels == fragments[a]) | (labels == fragments[b])
             ref = _ball_median(img, both, [ea, eb], sp, local_mm)
-            hu = _line_hu(img, m, ea, eb, sp)
+            if in_gap is not None and len(in_gap) >= 3:
+                hu = float(np.median(img[tuple(in_gap.T)]))  # follows the vessel, even if it curves
+                evidence["gap_hu_sampled"] = "anatomy artery in the gap"
+            else:
+                hu = _line_hu(img, m, ea, eb, sp)
+                evidence["gap_hu_sampled"] = "straight line between tips"
             evidence.update(gap_median_hu=None if hu is None else round(hu, 1),
                             nearby_vessel_hu=None if ref is None else round(ref, 1))
             if hu is not None and ref is not None and hu < dark_fraction * ref:
                 kind = "occlusion"
         center = np.round((ea + eb) / 2).astype(int) + lo
         out.append(Finding(kind, _tup(center), round(gap_mm, 1), ACTIONS[kind], evidence))
+    return out
+
+
+def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0) -> list[Finding]:
+    """Stretches of expected arteries, at least `min_length_mm` long, that the anatomy map sees but the
+    mask doesn't contain. `pieces`: the vessel fragments, labelled. A stretch that touches two different
+    fragments is the break between them (reported as a gap or occlusion), not a missing branch."""
+    vessel = pieces > 0
+    near_mask = ndimage.binary_dilation(vessel, iterations=2)
+    out = []
+    for name in names:
+        s = anatomy.structure(name)
+        covered = float((s & near_mask).sum() / s.sum())
+        comps, n = ndimage.label(s & ~near_mask)
+        found = None
+        for c in np.argsort(np.bincount(comps.ravel())[1:])[::-1] + 1:  # largest first; one per artery
+            stretch = comps == c
+            pts = np.argwhere(stretch) * sp
+            length = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+            if length < min_length_mm:
+                break
+            touching = np.unique(pieces[ndimage.binary_dilation(stretch, iterations=3) & vessel])
+            if len(touching) < 2:
+                found = stretch, length
+                break
+        if found is None:
+            continue
+        biggest, length = found
+        center = np.round(ndimage.center_of_mass(biggest)).astype(int)
+        out.append(Finding("missing_branch", _tup(center), round(length, 1), ACTIONS["missing_branch"],
+                           {"structure": name, "share_in_mask": round(covered, 2),
+                            "missing_length_mm": round(length, 1), "decided_by": "anatomy"}))
     return out
 
 
@@ -229,7 +319,7 @@ def _missing_paired_branch(vessel, sp, affine, image, lo, max_drop_mm) -> Findin
                    ACTIONS["missing_branch"], evidence)
 
 
-def _tip_to_tip(ta, oa, tb, ob, sp):
+def _tip_to_tip(ta, oa, tb, ob, sp, path_ok=None):
     """Cheapest tip pair: distance x (3 - how much a faces b - how much b faces a). Returns (cost, tip a, tip b)."""
     jump = tb[None, :, :] * sp - ta[:, None, :] * sp  # (tips of a, tips of b, 3)
     d = np.linalg.norm(jump, axis=2)
@@ -237,18 +327,49 @@ def _tip_to_tip(ta, oa, tb, ob, sp):
     facing_a = np.einsum("ijk,ik->ij", unit, oa)
     facing_b = np.einsum("ijk,jk->ij", -unit, ob)
     cost = d * (3.0 - facing_a - facing_b)  # = d when both tips point straight at each other
+    if path_ok is not None:
+        for i, j in np.ndindex(cost.shape):
+            cost[i, j] *= 1.0 + 2.0 * _off_path(ta[i], tb[j], path_ok, sp)
     i, j = np.unravel_index(np.argmin(cost), cost.shape)
     return float(cost[i, j]), ta[i], tb[j]
 
 
-def _tip_to_centerline(tips, outward, centerline_pts, sp):
-    """Cheapest jump from a tip to the nearest point of another piece's centerline. Returns (cost, tip, point)."""
-    d, idx = cKDTree(centerline_pts * sp).query(tips * sp)
-    jump = (centerline_pts[idx] - tips) * sp
-    facing = np.einsum("ij,ij->i", jump / np.maximum(d, 1e-9)[:, None], outward)
-    cost = d * (2.5 - facing)  # = 1.5 d when the tip points straight at the point
-    i = int(np.argmin(cost))
-    return float(cost[i]), tips[i], centerline_pts[idx[i]]
+def _tip_to_centerline(tips, outward, centerline_pts, sp, path_ok=None, search_mm=15.0):
+    """Cheapest jump from a tip to a point of another piece's centerline. Returns (cost, tip, point).
+
+    Without `path_ok` the nearest point is taken; with it, every point up to `search_mm` beyond the
+    nearest one is scored, so a slightly farther point on the right vessel can win over a nearer one
+    on a neighbouring vessel.
+    """
+    tree = cKDTree(centerline_pts * sp)
+    best = (np.inf, None, None)
+    for t, o in zip(tips, outward):
+        d0, i0 = tree.query(t * sp)
+        cand = tree.query_ball_point(t * sp, d0 + search_mm) if path_ok is not None else [i0]
+        for k in cand:
+            jump = (centerline_pts[k] - t) * sp
+            d = float(np.linalg.norm(jump))
+            cost = d * (2.5 - float(jump @ o) / max(d, 1e-9))  # = 1.5 d when the tip points straight at it
+            if path_ok is not None:
+                cost *= 1.0 + 2.0 * _off_path(t, centerline_pts[k], path_ok, sp)
+            if cost < best[0]:
+                best = (cost, t, centerline_pts[k])
+    return float(best[0]), best[1], best[2]
+
+
+def _off_path(a, b, ok, sp):
+    """Share of the straight line a -> b that runs outside `ok` (0 = all inside, 1 = all outside)."""
+    length = float(np.linalg.norm((b - a) * sp))
+    t = np.linspace(0.0, 1.0, max(int(np.ceil(length / 0.5)) + 1, 2))
+    vox = np.round(a + t[:, None] * (b - a)).astype(int)
+    return float(1.0 - ok[tuple(vox.T)].mean())
+
+
+def _at_border(vox, shape, sp, margin_mm=5.0):
+    """Which voxels lie within `margin_mm` of the image edge."""
+    vox = np.atleast_2d(vox)
+    margin = np.ceil(margin_mm / np.asarray(sp))
+    return ((vox <= margin) | (vox >= np.asarray(shape) - 1 - margin)).any(axis=1)
 
 
 def _body_midline(image, hf, lr, top, down, sp, slab_mm=30.0, min_air=20):

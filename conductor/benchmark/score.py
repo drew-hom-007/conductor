@@ -20,8 +20,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy import ndimage
 
 from conductor.benchmark.case import AnswerKey
+from conductor.core.cldice import cldice, dice
+from conductor.core.connectivity import count_pieces
 from conductor.core.qc import Finding
 
 BASE_TOLERANCE_MM = {"gap": 10.0, "occlusion": 10.0, "stray_piece": 10.0, "missing_branch": 50.0}
@@ -83,6 +86,34 @@ def score_case(key: AnswerKey, findings: list[Finding]) -> CaseScore:
         if j not in used_findings:
             score.false_alarms.append({"finding": finding.kind, "location_vox": finding.location_vox})
     return score
+
+
+def repair_metrics(repaired, broken, reference, key: AnswerKey) -> dict:
+    """How good a repair is, compared with the clean reference.
+
+    The target is the reference minus any occluded segment: a really blocked artery should stay out
+    of the mask, so filling it is counted as an error ("filled_occlusion_mm3"), not a success.
+    Additions more than one voxel outside the reference count as wrong additions (e.g. a bridge into
+    a vein).
+    """
+    repaired, broken, reference = (np.asarray(x) > 0 for x in (repaired, broken, reference))
+    vox = float(np.prod(key.spacing))
+    removed, _ = ndimage.label(reference & ~broken)
+    occluded = np.zeros_like(reference)
+    for f in key.faults:
+        if f.kind == "occlusion" and removed[f.center_vox]:
+            occluded |= removed == removed[f.center_vox]
+    target = reference & ~occluded
+    before, after = cldice(broken, target), cldice(repaired, target)
+    near_reference = ndimage.binary_dilation(reference, iterations=1)
+    return {
+        "dice_before": round(dice(broken, target), 4), "dice_after": round(dice(repaired, target), 4),
+        "cldice_before": round(before.cldice, 4), "cldice_after": round(after.cldice, 4),
+        "pieces_before": count_pieces(broken), "pieces_after": count_pieces(repaired),
+        "pieces_target": count_pieces(target),
+        "wrong_additions_mm3": round(float((repaired & ~broken & ~near_reference).sum() * vox), 1),
+        "filled_occlusion_mm3": round(float((repaired & occluded).sum() * vox), 1),
+    }
 
 
 def _distance_mm(location, fault, sp) -> float:

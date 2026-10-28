@@ -13,9 +13,12 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
 from conductor.benchmark.case import AnswerKey
-from conductor.benchmark.score import score_case, summarize
+from conductor.benchmark.score import repair_metrics, score_case, summarize
 from conductor.core.qc import QCReport
+from conductor.io import load_nifti
 
 
 def main(bench: Path, run: str) -> None:
@@ -54,6 +57,36 @@ def main(bench: Path, run: str) -> None:
     pieces_flag = sum(r["n_pieces"] > 1 for r in rows if r["variant"] != "control")
     print(f"(baseline 'more than one piece' flags {pieces_flag}/{sum(r['variant'] != 'control' for r in rows)} "
           f"broken cases, with no location or diagnosis)")
+
+    repaired_dir = run_dir / "repaired"
+    if repaired_dir.is_dir():
+        score_repairs(bench, repaired_dir, manifest)
+
+
+def score_repairs(bench: Path, repaired_dir: Path, manifest: dict) -> None:
+    """Repair quality per case and in total (written to repaired/repair_scores.csv)."""
+    rows = []
+    for case_id in sorted(manifest):
+        key = AnswerKey.from_json((bench / "keys" / f"{case_id}.json").read_text())
+        reference = load_nifti(bench / "keys" / "references" / f"{manifest[case_id]['subject']}.nii.gz").data
+        broken = load_nifti(bench / "cases" / case_id / "mask.nii.gz").data
+        repaired = load_nifti(repaired_dir / f"{case_id}.nii.gz").data
+        rows.append({"case_id": case_id, "variant": manifest[case_id]["variant"],
+                     **repair_metrics(repaired, broken, reference, key)})
+    with open(repaired_dir / "repair_scores.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+    print(f"\nrepairs:  {'variant':14} {'n':>3} {'clDice before':>14} {'after':>6} {'one piece after':>16}")
+    for variant in sorted({r["variant"] for r in rows}):
+        rs = [r for r in rows if r["variant"] == variant]
+        right_pieces = sum(r["pieces_after"] == r["pieces_target"] for r in rs)
+        print(f"          {variant:14} {len(rs):3d} {np.mean([r['cldice_before'] for r in rs]):14.3f} "
+              f"{np.mean([r['cldice_after'] for r in rs]):6.3f} {right_pieces:>12d}/{len(rs)}")
+    print(f"wrong additions: {sum(r['wrong_additions_mm3'] for r in rows):.0f} mm3 in "
+          f"{sum(r['wrong_additions_mm3'] > 50 for r in rows)} cases (> 50 mm3)   "
+          f"occlusions filled: {sum(r['filled_occlusion_mm3'] > 0 for r in rows)}")
 
 
 if __name__ == "__main__":

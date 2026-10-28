@@ -3,6 +3,7 @@ import pytest
 from shapes import HEAD_UP_AFFINE, capsule, ct_like, fork, straight_vessel
 
 from conductor.benchmark import add_gap, add_occlusion, add_stray_piece, make_case, remove_branch
+from conductor.core.anatomy import AnatomyMap
 from conductor.core.qc import QCReport, check_mask
 
 ISO = (1.0, 1.0, 1.0)
@@ -128,8 +129,123 @@ def test_break_next_to_a_parallel_vessel_is_placed_at_the_cut(seed):
     assert dist(findings[0].location_vox, fault.center_vox) < 6
 
 
+# --- with an anatomy map (rules v4) ---
+
+
+def test_bright_blob_inside_a_vein_is_a_stray_only_with_anatomy():
+    artery = straight_vessel()
+    vein = capsule(artery.shape, (30, 20, 30), (70, 20, 30), 3.0)
+    blob = capsule(artery.shape, (50, 20, 30), (52, 20, 30), 2.0)  # a bit of the vein in the mask
+    mask = artery | blob
+    ct = 40.0 + 310.0 * (artery | vein)  # the vein is as bright as the artery
+    labels = np.zeros(artery.shape, np.int16)
+    labels[artery], labels[vein] = 1, 2
+    anatomy = AnatomyMap({"t": labels}, {"t": {1: "common_carotid_artery_left", 2: "internal_jugular_vein_left"}})
+
+    without = check_mask(mask, ISO, image=ct).findings
+    [f] = without  # HU alone: the bright blob looks like a cut-off piece of artery, i.e. a break
+    assert f.kind in ("gap", "occlusion")
+    with_anatomy = check_mask(mask, ISO, image=ct, anatomy=anatomy).findings
+    assert [f.kind for f in with_anatomy] == ["stray_piece"]
+    assert with_anatomy[0].evidence["decided_by"] == "anatomy"
+
+
+def fork_anatomy(whole, low_x, high_x):
+    labels = np.zeros(whole.shape, np.int16)
+    labels[whole] = 1
+    labels[low_x], labels[high_x] = 2, 3
+    return AnatomyMap({"t": labels}, {"t": {1: "brachiocephalic_trunk", 2: "common_carotid_artery_right",
+                                            3: "common_carotid_artery_left"}})
+
+
+CCAS = ["common_carotid_artery_right", "common_carotid_artery_left"]
+
+
+def test_missing_branch_from_anatomy_is_placed_on_the_branch():
+    whole, low_x, high_x = fork()
+    anatomy = fork_anatomy(whole, low_x, high_x)
+    assert check_mask(whole, ISO, anatomy=anatomy, expected_arteries=CCAS).findings == []
+    broken, fault = remove_branch(whole, ISO, rng(), target=high_x)
+    [f] = check_mask(broken, ISO, anatomy=anatomy, expected_arteries=CCAS).findings
+    assert f.kind == "missing_branch" and f.evidence["structure"] == "common_carotid_artery_left"
+    assert high_x[f.location_vox]  # right on the missing branch
+
+
+def test_gap_is_sampled_along_the_anatomy_artery():
+    ref = straight_vessel()
+    broken, fault = add_gap(ref, ISO, 4.0, rng())
+    labels = ref.astype(np.int16)
+    anatomy = AnatomyMap({"t": labels}, {"t": {1: "common_carotid_artery_left"}})
+    [f] = check_mask(broken, ISO, image=ct_like(ref), anatomy=anatomy).findings
+    assert f.kind == "gap" and f.evidence["gap_hu_sampled"] == "anatomy artery in the gap"
+    assert f.evidence["anatomy_artery_voxels_in_gap"] > 0
+
+
+def test_occlusion_stays_an_occlusion_even_if_anatomy_draws_the_artery_through_it():
+    ref = straight_vessel()
+    broken, ct, fault = add_occlusion(ref, ct_like(ref), ISO, 6.0, rng())
+    anatomy = AnatomyMap({"t": ref.astype(np.int16)}, {"t": {1: "common_carotid_artery_left"}})
+    [f] = check_mask(broken, ISO, image=ct, anatomy=anatomy).findings
+    assert f.kind == "occlusion"  # the decision is still made by the CT, not by the anatomy model
+
+
 def test_report_round_trips_through_a_dict():
     ref = straight_vessel()
     broken, _ = add_gap(ref, ISO, 4.0, rng())
     report = check_mask(broken, ISO, image=ct_like(ref))
     assert QCReport.from_dict(report.to_dict()) == report
+
+
+# --- v4.1: scan edges, paths through other tissue, partly missing arteries ---
+
+
+def test_ends_cut_off_by_the_edge_of_the_scan_are_not_joined():
+    # Two vessels that come closer together toward the head and run off the top of the image (the
+    # scan stops, the vessels don't). One has a long break. Its upper piece's top end sits close to the
+    # other vessel's top end at the image edge; joining those would be wrong: neither is a real end.
+    shape = (100, 40, 40)
+    a = capsule(shape, (5, 20, 15), (110, 20, 15), 2.0)
+    b = capsule(shape, (5, 20, 32), (110, 20, 20), 2.0)
+    tree = a | b | capsule(shape, (6, 20, 15), (6, 20, 32), 2.0)
+    broken = tree.copy()
+    broken[30:50] &= ~a[30:50]
+    findings = check_mask(broken, ISO, image=ct_like(tree)).findings
+    assert [f.kind for f in findings] == ["gap"]
+    assert dist(findings[0].location_vox, (40, 20, 15)) < 6
+
+
+def test_with_anatomy_a_jump_through_other_tissue_costs_more():
+    from conductor.core.qc import _tip_to_tip
+
+    tip, out = np.array([[10, 10, 10]]), np.array([[1.0, 0, 0]])
+    near_other = np.array([16, 14, 10])  # 7.2 voxels away, on a neighbouring vessel
+    far_same = np.array([20, 10, 10])  # 10 voxels away, straight ahead
+    others = np.array([near_other, far_same])
+    others_out = np.array([[-0.83, -0.55, 0], [-1.0, 0, 0]])
+    _, _, chosen = _tip_to_tip(tip, out, others, others_out, np.ones(3))
+    assert tuple(chosen) == tuple(near_other)  # by distance and direction alone
+    path_ok = np.zeros((30, 30, 30), bool)
+    path_ok[10:21, 9:12, 9:12] = True  # the artery (per the anatomy map) runs straight ahead
+    _, _, chosen = _tip_to_tip(tip, out, others, others_out, np.ones(3), path_ok)
+    assert tuple(chosen) == tuple(far_same)
+
+
+def test_partly_missing_artery_is_found_by_its_missing_length():
+    whole, low_x, high_x = fork()
+    anatomy = fork_anatomy(whole, low_x, high_x)
+    top = np.zeros_like(whole)
+    top[68:] = True
+    broken = whole & ~(high_x & top)  # the top ~30 mm of the left branch; most of it is still there
+    [f] = check_mask(broken, ISO, anatomy=anatomy, expected_arteries=CCAS).findings
+    assert f.kind == "missing_branch" and f.evidence["share_in_mask"] > 0.5
+    assert f.evidence["missing_length_mm"] >= 20 and (high_x & top)[f.location_vox]
+
+
+def test_long_break_between_two_pieces_is_not_also_a_missing_branch():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[25:75] = False  # 50 mm: longer than the missing-branch length, but both ends are in the mask
+    anatomy = AnatomyMap({"t": ref.astype(np.int16)}, {"t": {1: "common_carotid_artery_left"}})
+    findings = check_mask(broken, ISO, image=ct_like(ref), anatomy=anatomy,
+                          expected_arteries=["common_carotid_artery_left"]).findings
+    assert [f.kind for f in findings] == ["gap"]
