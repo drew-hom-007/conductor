@@ -115,8 +115,9 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
             where = anat.describe(piece, sp)
             kinds = where["share_by_kind"]
             evidence["anatomy"] = {"inside": dict(list(where["inside"].items())[:3]), "share_by_kind": kinds}
-        if kinds.get("vein", 0) + kinds.get("bone", 0) >= 0.5 and kinds.get("artery", 0) < 0.2:
-            is_stray = True  # inside a vein or bone: not this artery, however bright
+        not_artery = kinds.get("vein", 0) + kinds.get("bone", 0) + kinds.get("other", 0)
+        if not_artery >= 0.5 and kinds.get("artery", 0) < 0.2:
+            is_stray = True  # inside a vein, bone or organ (e.g. the thyroid): not this artery, however bright
             evidence["decided_by"] = "anatomy"
         elif kinds.get("artery", 0) >= 0.5:
             is_stray = False  # inside an artery: a cut-off piece of the tree

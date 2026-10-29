@@ -12,7 +12,8 @@ position can be guessed). A finding without a location can only match a fault of
 
 The most dangerous mistakes are counted separately: calling an occlusion a gap (acting on it would
 bridge a really blocked artery, i.e. invent a vessel) and calling a stray piece a gap (acting on it
-would join an unrelated structure, e.g. a vein, to the artery).
+would join an unrelated structure, e.g. a vein, to the artery). Calling a break (gap or occlusion) a
+stray piece is counted too: acting on it would delete a cut-off piece of real artery.
 """
 
 from __future__ import annotations
@@ -39,6 +40,11 @@ class CaseScore:
     @property
     def dangerous(self) -> int:
         return sum(o["fault"] in ("occlusion", "stray_piece") and o["finding"] == "gap"
+                   for o in self.outcomes)
+
+    @property
+    def dangerous_deletions(self) -> int:
+        return sum(o["fault"] in ("gap", "occlusion") and o["finding"] == "stray_piece"
                    for o in self.outcomes)
 
 
@@ -148,6 +154,7 @@ def summarize(scores: list[CaseScore]) -> dict:
         "by_kind": by_kind,
         "false_alarms": sum(len(s.false_alarms) for s in scores),
         "dangerous_bridges": sum(s.dangerous for s in scores),
+        "dangerous_deletions": sum(s.dangerous_deletions for s in scores),
         "broken_cases_flagged": f"{sum(any(o['outcome'] != 'missed' for o in s.outcomes) for s in broken)}/{len(broken)}",
         "controls_with_any_finding": f"{sum(bool(s.false_alarms) for s in controls)}/{len(controls)}",
     }

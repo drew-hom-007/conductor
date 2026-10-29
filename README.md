@@ -66,26 +66,35 @@ internal/external carotid labels, so bifurcation faults aren't covered yet.
 
 ### Results: rule-based QC with an anatomy map (v4)
 
-Rules were developed on the seed-0 set and then run **once**, frozen, on a second set built with seed 1
-(same 13 scans, new faults). Both sets: 52 cases each (39 broken, 13 controls). "Anatomy" = the
-same QC given a TotalSegmentator anatomy map of each CT (`--anatomy`); "CT only" = without it.
+Three benchmark sets from the same 13 scans, each with new faults (52 cases: 39 broken, 13 controls).
+Rules were developed on **seed 0**, then run once, frozen, on **seed 1**. Seed 1 showed one dangerous
+call (a stray in the thyroid), the rule was fixed (v4.1), and v4.1 was run once on a fresh **seed 2**.
+"Anatomy" = QC given a TotalSegmentator anatomy map of each CT (`--anatomy`); "CT only" = without it.
 
-| | CT only, seed 0 | CT only, seed 1 | **anatomy, seed 0** (development) | **anatomy, seed 1** (check) |
+| | CT only, seed 2 | **anatomy, seed 0** (development) | **anatomy, seed 1** (check, v4) | **anatomy, seed 2** (fresh check, v4.1) |
 |---|---|---|---|---|
-| Occlusions found (called occlusion) | 13/13 | 12/13 | 13/13 | 13/13 |
-| Gaps found (called gap) | 25/26 | 24/26 | 26/26 | 25/26 |
-| Stray pieces found | 11/13 | 11/13 | 13/13 | 12/13 |
-| Missing CCA found | 10/13 | 10/13 | 13/13 | 13/13 |
-| Mean location error, breaks (gaps, occlusions) | 1.5–2.0 mm | 1.4–1.9 mm | 1.5–1.6 mm | 1.6–1.9 mm |
+| Occlusions found (called occlusion) | 13/13 | 13/13 | 13/13 | 13/13 |
+| Gaps found (called gap) | 25/26 | 26/26 | 25/26 | 25/26 |
+| Stray pieces found | 11/13 | 13/13 | 12/13 | 13/13 |
+| Missing CCA found | 10/13 | 13/13 | 13/13 | 13/13 |
+| Mean location error, breaks (gaps, occlusions) | 1.4–1.5 mm | 1.5–1.6 mm | 1.6–1.9 mm | 1.4–1.5 mm |
 | Controls with any finding | **0/13** | **0/13** | **0/13** | **0/13** |
-| False alarms | 0 | 2 | 0 | 0 |
-| Dangerous calls (occlusion or stray called a gap) | 0 | 2 | 0 | 1 |
-| Broken cases flagged | 36/39 | 36/39 | 39/39 | 39/39 |
+| False alarms | 0 | 0 | 0 | 0 |
+| Dangerous bridges (occlusion or stray called a gap) | 2 | 0 | 1 | **0** |
+| Dangerous deletions (break called a stray) | 1 | 0 | 0 | 1* |
+| Broken cases flagged | 36/39 | 39/39 | 39/39 | **39/39** |
 | Baseline "more than one piece" (no location or diagnosis) | 26/39 | 26/39 | 26/39 | 26/39 |
 
+CT only on seeds 0 and 1: 36/39 flagged on both, 10/13 missing CCAs, 0 and 2 dangerous bridges.
+
+\* Not a real deletion: the benchmark's 4 mm cut didn't disconnect that carotid (it stays joined to
+the tree elsewhere) and left a single loose voxel, which QC deleted (3.4 mm³). The scorer counts it
+because the "stray" sits where the gap is. The benchmark generator should reject cuts that don't split
+the whole tree.
+
 What the anatomy map adds:
-- **Strays in bright tissue.** A blob inside a vein or bone is a stray however bright it is; a piece
-  inside an artery is a cut-off fragment.
+- **Strays in bright tissue.** A blob inside a vein, bone or organ (the thyroid takes up contrast) is a
+  stray however bright it is; a piece inside an artery is a cut-off fragment.
 - **Missing arteries.** An expected artery (here both CCAs) with an uncovered stretch of at least 20 mm
   is missing, at that spot. A stretch that sits between two pieces of the mask is a break instead.
 - **Curved gaps.** The CT is sampled on the artery voxels inside the gap, not on a straight line.
@@ -95,12 +104,12 @@ What the anatomy map adds:
 The occlusion decision is still made by the CT (dark in the gap = possible occlusion), never by the
 anatomy model, which may draw an artery straight through a real blockage.
 
-Errors on the check set (seed 1):
-- **A stray in the thyroid gland was called a gap and bridged** (the dangerous call). The thyroid is bright
-  on contrast CT, and the rule only counted veins and bone as "not this artery". Fix for the next
-  version: any labelled non-artery structure counts. It must be checked on a fresh set, not on seed 1.
-- **A gap was called an occlusion** (the safe direction: not bridged, sent to a person). The CT in that
-  gap is dark (48 HU vs 239 HU next to it).
+Errors on the check sets:
+- Seed 1 (v4): **a stray in the thyroid gland was called a gap and bridged.** The rule only counted veins
+  and bone as "not this artery". v4.1 counts any labelled non-artery structure; on seed 0 this changed
+  no result, on seed 1 it fixes that case, and seed 2 was the clean check.
+- Seeds 1 and 2: **a gap was called an occlusion** once each (the safe direction: not bridged, sent to a
+  person). The CT in the seed-1 gap is dark (48 HU vs 239 HU next to it).
 
 ### Repairs (step 4, tools only, no AI yet)
 
@@ -109,20 +118,23 @@ as the narrower end), add a missing artery from the anatomy map, and **never fil
 ("needs a clinician"). It then re-runs QC on the result. Scored against the clean mask, with the occluded
 stretch left out of the target (a correct repair leaves it open):
 
-| | CT only, seed 0 | CT only, seed 1 | **anatomy, seed 0** | **anatomy, seed 1** |
+| | CT only, seed 2 | **anatomy, seed 0** | **anatomy, seed 1** (v4) | **anatomy, seed 2** (v4.1) |
 |---|---|---|---|---|
-| clDice before → after: gap + stray | 0.996 → 0.999 | 0.996 → 0.999 | 0.996 → 1.000 | 0.996 → 1.000 |
-| clDice before → after: missing CCA | 0.959 → 0.959 | 0.958 → 0.958 | 0.959 → 0.999 | 0.958 → 0.999 |
-| clDice before → after: occlusion + gap | 0.997 → 1.000 | 0.998 → 1.000 | 0.997 → 1.000 | 0.998 → 1.000 |
-| Right number of pieces after repair | 49/52 | 50/52 | 52/52 | 51/52 |
-| Added outside the true vessel (all cases) | 34 mm³ | 27 mm³ | 158 mm³ | 219 mm³ |
-| Cases with > 50 mm³ added outside | 0 | 0 | 0 | 2 |
+| clDice before → after: gap + stray | 0.996 → 0.999 | 0.996 → 1.000 | 0.996 → 1.000 | 0.996 → 1.000 |
+| clDice before → after: missing CCA | 0.960 → 0.960 | 0.959 → 0.999 | 0.958 → 0.999 | 0.960 → 0.999 |
+| clDice before → after: occlusion + gap | 0.997 → 1.000 | 0.997 → 1.000 | 0.998 → 1.000 | 0.997 → 1.000 |
+| Right number of pieces after repair | 52/52 | 52/52 | 51/52 | 51/52 |
+| Added outside the true vessel (all cases) | 634 mm³ | 158 mm³ | 219 mm³ | 236 mm³ |
+| Cases with > 50 mm³ added outside | 2 | 0 | 2 | 1 |
 | Occlusions filled | 0 | 0 | 0 | 0 |
 
-The two seed-1 cases over 50 mm³: the bridged thyroid stray (74 mm³), and a CCA added back from the
-anatomy map that is drawn wider than the dataset's own label (111 mm³). More volume lands outside with the
-anatomy map because it repairs more: CT-only QC can't add a missing CCA back at all, and leaves the strays
-it mistook for fragments in place.
+- CT only, seed 2: the 634 mm³ is the two strays it bridged onto the carotid. It can't add a missing CCA
+  back at all (clDice stays 0.960).
+- Seed 1: the bridged thyroid stray (74 mm³), and a CCA added back from the anatomy map that is drawn
+  wider than the dataset's own label (111 mm³). Seed 2 has the same kind of wide added CCA (111 mm³).
+- The one wrong piece count on seed 2 is the **verify step working**: a missing CCA was added from the
+  anatomy map, but the map's CCA stops 18 mm short of the trunk. The re-check after repair finds that
+  break, sees it is dark (−79 HU on the straight line), and leaves it for a person instead of bridging it.
 
 **Caveat:** the 13 scans are part of TotalSegmentator's own training data, so its anatomy maps are more
 accurate here than they would be on new scans. The CCAs come from the `total` task; the

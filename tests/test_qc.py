@@ -249,3 +249,16 @@ def test_long_break_between_two_pieces_is_not_also_a_missing_branch():
     findings = check_mask(broken, ISO, image=ct_like(ref), anatomy=anatomy,
                           expected_arteries=["common_carotid_artery_left"]).findings
     assert [f.kind for f in findings] == ["gap"]
+
+
+def test_bright_blob_inside_a_gland_is_a_stray_with_anatomy():
+    # The thyroid takes up contrast and can be as bright as the artery. A blob in it is not artery.
+    artery = straight_vessel()
+    gland = capsule(artery.shape, (45, 20, 30), (58, 20, 30), 4.0)
+    blob = capsule(artery.shape, (50, 20, 30), (52, 20, 30), 2.0)
+    ct = 40.0 + 310.0 * (artery | gland)
+    labels = np.zeros(artery.shape, np.int16)
+    labels[artery], labels[gland] = 1, 2
+    anatomy = AnatomyMap({"t": labels}, {"t": {1: "common_carotid_artery_left", 2: "thyroid_gland"}})
+    [f] = check_mask(artery | blob, ISO, image=ct, anatomy=anatomy).findings
+    assert f.kind == "stray_piece" and f.evidence["decided_by"] == "anatomy"

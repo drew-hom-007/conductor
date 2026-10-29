@@ -51,7 +51,8 @@ def main(bench: Path, run: str) -> None:
     for kind, k in summary["by_kind"].items():
         print(f"{kind:16} {k['n']:3d} {k['found']:6d} {k['misdiagnosed']:8d} {k['missed']:7d} "
               f"{str(k['mean_location_error_mm']):>11}")
-    print(f"\nfalse alarms: {summary['false_alarms']}   dangerous bridges: {summary['dangerous_bridges']}")
+    print(f"\nfalse alarms: {summary['false_alarms']}   dangerous bridges: {summary['dangerous_bridges']}   "
+          f"dangerous deletions: {summary['dangerous_deletions']}")
     print(f"broken cases flagged: {summary['broken_cases_flagged']}   "
           f"controls with any finding: {summary['controls_with_any_finding']}")
     pieces_flag = sum(r["n_pieces"] > 1 for r in rows if r["variant"] != "control")

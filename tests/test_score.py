@@ -51,6 +51,12 @@ def test_stray_called_a_gap_is_dangerous():
     assert s.outcomes[0]["outcome"] == "misdiagnosed" and s.dangerous == 1
 
 
+def test_break_called_a_stray_is_a_dangerous_deletion():
+    s = score_case(key_with(fault("gap", (50, 20, 20))), [finding("stray_piece", (51, 20, 20))])
+    assert s.outcomes[0]["outcome"] == "misdiagnosed"
+    assert s.dangerous_deletions == 1 and s.dangerous == 0
+
+
 def test_missing_branch_distance_is_to_the_branch_line():
     long_branch = Fault("missing_branch", (100, 20, 50), 120.0, 500, 0, True,
                         {"ends_vox": [[160, 20, 50], [40, 20, 50]]})
