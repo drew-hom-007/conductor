@@ -8,8 +8,8 @@ when quality control fails: it diagnoses the break, proposes a repair, checks th
 human to approve.
 
 > Status: early work in progress. Done: core metrics (step 1), the broken-vessel benchmark (step 2),
-> a rule-based QC check scored against it (step 3), and the repair tools with an anatomy map (step 4,
-> tools first; the AI agent that calls them comes next).
+> a rule-based QC check scored against it (step 3), the repair tools with an anatomy map, and the agent's
+> tool layer with a scripted agent (step 4; connecting a local AI model comes next).
 
 ## What's here so far
 
@@ -170,6 +170,37 @@ QC found, or **repair only sure findings** and queue the rest for a person.
   this, a borderline brightness, or a break sampled on few anatomy voxels. Measuring the gap between the vessel walls instead would queue
   fewer easy cases (not changed: the hard set is now the agent's development set, so the rules stay as
   they were scored).
+
+### The agent's tools, and a scripted agent (no AI yet)
+
+`conductor.agent.CaseSession` is the only way an agent touches a case. It offers 9 tools: list the
+findings, look closer (CT brightness along a break, straight and along the anatomy map's artery; what
+tissue lies at a spot), edit a **draft** (bridge straight or along the anatomy artery, delete a stray,
+add a missing artery), check the draft with QC, go back to the last good check, and finish with one
+decision: `repaired`, `needs_person` or `possible_occlusion`. The safety rules are enforced in code,
+not left to the agent: no bridge where QC saw an occlusion or the CT along the path is dark; no
+`repaired` without a clean check after the last edit; only the last draft that passed a check ever
+leaves the session; a call budget; every call logged. The tool descriptions are already in the form
+tool-using models take, so connecting a model is the next step.
+
+`conductor.agent.scripted_agent` drives the same tools with fixed rules: standard repairs for sure
+findings, and an unsure gap is bridged only if the CT along it is clearly bright (median at least 0.7x
+the vessel, no 2 mm stretch below 0.5), along the anatomy artery when there is one; anything else
+unsure goes to a person. It tests the tool layer without a model and is a second baseline.
+`run_agent.py` sends only cases with an unsure finding to the agent.
+
+| Hard set (52 cases) | Repair everything | Repair only sure | **Scripted agent** |
+|---|---|---|---|
+| Occlusions filled | 4 | 0 | **0** |
+| Cases > 50 mm³ outside the vessel | 2 | 0 | **0** |
+| Cases to a person (unsure), with anatomy map | 0 | 29 | **11** |
+| Cases to a person (unsure), CT only | 0 | 31 | **7** |
+| Half-dark occlusions sent to a clinician (anatomy) | 9 | 2 | **9** |
+
+"Repair everything" sends 9 to a clinician only because it fills the other 4. The scripted agent averages
+about 6 tool calls per case, with no tool errors. Note that the hard set was used to develop the tools
+(one fix: the darkest-stretch reading ignored stretches of 1–2 rim voxels, which read dark and queued
+clearly bright gaps), so the final comparison needs another fresh hard set.
 
 ### Repairs (step 4, tools only, no AI yet)
 

@@ -74,24 +74,27 @@ def score_repairs(bench: Path, repaired_dir: Path, manifest: dict) -> None:
         actions = json.loads((repaired_dir / f"{case_id}.json").read_text())["actions"]
         rows.append({"case_id": case_id, "variant": manifest[case_id]["variant"],
                      **repair_metrics(repaired, broken, reference, key),
-                     "queued_for_review": any("queued" in a["done"] for a in actions)})
+                     "queued_for_review": any("queued" in a["done"] and "occlusion" not in a["done"] for a in actions),
+                     "sent_to_clinician": any("occlusion" in a["done"] for a in actions)})
     with open(repaired_dir / "repair_scores.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
 
     print(f"\n{repaired_dir.name}:  {'variant':20} {'n':>3} {'clDice before':>14} {'after':>6} "
-          f"{'right pieces':>13} {'queued':>7}")
+          f"{'right pieces':>13} {'to person':>10} {'to clinician':>13}")
     for variant in sorted({r["variant"] for r in rows}):
         rs = [r for r in rows if r["variant"] == variant]
         right_pieces = sum(r["pieces_after"] == r["pieces_target"] for r in rs)
         print(f"{'':{len(repaired_dir.name) + 3}}{variant:20} {len(rs):3d} "
               f"{np.mean([r['cldice_before'] for r in rs]):14.3f} {np.mean([r['cldice_after'] for r in rs]):6.3f} "
-              f"{right_pieces:>10d}/{len(rs)} {sum(r['queued_for_review'] for r in rs):>7d}")
+              f"{right_pieces:>10d}/{len(rs)} {sum(r['queued_for_review'] for r in rs):>10d} "
+              f"{sum(r['sent_to_clinician'] for r in rs):>13d}")
     print(f"wrong additions: {sum(r['wrong_additions_mm3'] for r in rows):.0f} mm3 in "
           f"{sum(r['wrong_additions_mm3'] > 50 for r in rows)} cases (> 50 mm3)   "
           f"occlusions filled: {sum(r['filled_occlusion_mm3'] > 0 for r in rows)}   "
-          f"cases queued for review: {sum(r['queued_for_review'] for r in rows)}")
+          f"cases to a person (unsure): {sum(r['queued_for_review'] for r in rows)}   "
+          f"to a clinician (possible occlusion): {sum(r['sent_to_clinician'] for r in rows)}")
 
 
 if __name__ == "__main__":
