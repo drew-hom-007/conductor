@@ -53,3 +53,14 @@ def test_occlusion_is_never_filled():
     m = repair_metrics(repaired, broken, ref, key)
     assert m["filled_occlusion_mm3"] == 0
     assert m["dice_after"] == m["dice_before"] == 1.0  # the target leaves the blocked segment out
+
+
+def test_sure_only_leaves_unsure_findings_alone_and_queues_them():
+    ref = straight_vessel()
+    broken, ct, key = make_case(ref, ISO, [{"kind": "occlusion", "length_mm": 6, "dim_fraction": 0.55}],
+                                seed=2, image=ct_like(ref))
+    [f] = check_mask(broken, ISO, image=ct).findings
+    assert not f.sure  # half dark: too close to call
+    repaired, log = repair_and_verify(broken, ISO, [f], image=ct, sure_only=True)
+    assert np.array_equal(repaired, broken)
+    assert "queued" in log.actions[0]["done"] and log.actions[0]["doubts"] == f.doubts

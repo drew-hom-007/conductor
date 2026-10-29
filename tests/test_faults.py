@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from shapes import ct_like, straight_vessel, t_vessel
+from shapes import capsule, ct_like, straight_vessel, t_vessel
 
 from conductor.benchmark import (
     AnswerKey,
@@ -236,3 +236,42 @@ def test_fault_positions_are_in_full_volume_coordinates():
     big[20:120, 40:80, 40:80] = straight_vessel()
     broken, _, key = make_case(big, ISO, [{"kind": "gap", "length_mm": 3}], seed=0)
     assert not broken[key.faults[0].center_vox] and big[key.faults[0].center_vox]
+
+
+# --- hard faults and the split check ---
+
+
+def test_a_cut_that_leaves_a_loose_voxel_but_no_break_does_not_count():
+    from conductor.benchmark.faults import _cut_region, _splits
+    from conductor.core import count_pieces
+
+    shape = (100, 40, 40)
+    ring = (capsule(shape, (10, 20, 12), (90, 20, 12), 3.0) | capsule(shape, (10, 20, 28), (90, 20, 28), 3.0)
+            | capsule(shape, (10, 20, 12), (10, 20, 28), 3.0) | capsule(shape, (90, 20, 12), (90, 20, 28), 3.0))
+    axis = np.array([1.0, 0.0, 0.0])
+    region = _cut_region(ring, ISO, (50, 20, 12), axis, 5.0, 3.0)
+    cut = ring & ~region
+    cut[50, 20, 12] = True  # one voxel left behind in the middle of the cut
+    assert count_pieces(cut) == 2  # one more piece than before ...
+    assert not _splits(cut, ISO, (50, 20, 12), axis, 5.0, 3.0)  # ... but the vessel is still joined
+    straight = straight_vessel()
+    region = _cut_region(straight, ISO, (50, 20, 20), axis, 5.0, 3.0)
+    assert _splits(straight & ~region, ISO, (50, 20, 20), axis, 5.0, 3.0)
+
+
+def test_second_gap_can_be_placed_close_to_the_first():
+    ref = straight_vessel()
+    plan = [{"kind": "gap", "length_mm": 4}, {"kind": "gap", "length_mm": 4, "near_previous_mm": (12, 20)}]
+    broken, _, key = make_case(ref, ISO, plan, seed=3)
+    a, b = (np.array(f.center_vox) for f in key.faults)
+    assert 12 <= np.linalg.norm(a - b) <= 20
+    assert count_pieces(broken) == 3  # a short loose piece between the two breaks
+
+
+def test_half_dark_occlusion_keeps_part_of_the_vessel_brightness():
+    ref = straight_vessel()
+    ct = ct_like(ref)
+    broken, new_ct, fault = add_occlusion(ref, ct, ISO, 6.0, rng(), dim_fraction=0.5)
+    region = ref & ~broken
+    assert abs(np.median(new_ct[region]) / np.median(ct[region]) - 0.5) < 0.05
+    assert fault.details["dim_fraction"] == 0.5 and not fault.should_repair

@@ -88,15 +88,21 @@ def add_structure(mask, structure) -> tuple[np.ndarray, int]:
 
 
 def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine=None, anatomy=None,
-                      **qc_options) -> tuple[np.ndarray, RepairLog]:
-    """Apply every finding's repair, then run QC again on the result."""
+                      sure_only=False, **qc_options) -> tuple[np.ndarray, RepairLog]:
+    """Apply every finding's repair, then run QC again on the result.
+
+    sure_only: repair only findings without doubts; unsure ones are left as they are and queued for a
+    person (or an agent), with their doubts in the log.
+    """
     new = np.asarray(mask) > 0
     log = RepairLog()
     # Deletions first, so a stray can't be bridged into by a later repair.
     order = sorted(findings, key=lambda f: {"stray_piece": 0, "gap": 1, "missing_branch": 2}.get(f.kind, 3))
     for f in order:
         action = {"finding": f.kind, "location_vox": f.location_vox}
-        if f.kind == "stray_piece" and f.location_vox is not None:
+        if sure_only and not f.sure:
+            action.update(done="not repaired: unsure, queued for review", doubts=f.doubts)
+        elif f.kind == "stray_piece" and f.location_vox is not None:
             new, n = remove_piece(new, f.location_vox)
             action.update(done="deleted piece" if n else "refused: that piece is the main tree",
                           voxels_removed=n)

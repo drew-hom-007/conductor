@@ -56,6 +56,7 @@ NEAR_CUTOFF = 0.15  # a brightness ratio within this of `dark_fraction` is too c
 CLEAR_SHARE = 0.8  # an anatomy decision on a smaller share than this is not clear-cut
 LONG_BREAK_MM = 15.0  # a straight bridge longer than this may cut a corner of a curving vessel
 SHORT_MISSING_MM = 30.0  # a missing stretch shorter than this may be the anatomy map overreaching
+FEW_SAMPLES = 0.5  # CT sampled on fewer anatomy voxels than this share of a full vessel in the break
 
 
 @dataclass
@@ -277,6 +278,12 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
             elif abs(hu / ref - dark_fraction) < NEAR_CUTOFF:
                 doubts.append(f"brightness in the break {hu / ref:.2f}x the vessel, close to the "
                               f"{dark_fraction} cutoff between gap and occlusion")
+            if evidence["gap_hu_sampled"] == "anatomy artery in the gap":
+                r = (radius[tuple(ea)] + radius[tuple(eb)]) / 2  # vessel radius at the two ends
+                full = np.pi * r ** 2 * max(gap_mm, float(sp.max())) / float(np.prod(sp))
+                if len(in_gap) < FEW_SAMPLES * full:
+                    doubts.append(f"CT sampled on only {len(in_gap)} anatomy voxels; a full vessel in the "
+                                  f"break would have about {full:.0f} (the map may sit off the vessel)")
             if evidence["gap_hu_sampled"] == "straight line between tips" and tip_mm > LONG_BREAK_MM:
                 doubts.append(f"CT sampled on a straight {tip_mm:.0f} mm line; a curving vessel may leave it")
         else:

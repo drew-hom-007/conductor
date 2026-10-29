@@ -25,7 +25,7 @@ import numpy as np
 from scipy import ndimage
 
 from conductor.core.cldice import centerline
-from conductor.core.connectivity import count_pieces
+from conductor.core.connectivity import count_pieces, label_pieces
 from conductor.core.skeleton import analyze, segment_length_mm
 
 _TOUCH = ndimage.generate_binary_structure(3, 3)  # 26-neighbourhood: "touching" includes corners
@@ -46,14 +46,15 @@ class Fault:
 
 
 def add_gap(mask, spacing, length_mm, rng, avoid=(), min_separation_mm=15.0, max_tries=20,
-            target=None):
+            target=None, near_previous_mm=None):
     """Remove a `length_mm` piece of vessel somewhere along a plain segment.
 
     The CT is left alone, so the vessel is still visible there: this is a model miss that should be
-    bridged. Returns (new mask, Fault).
+    bridged. near_previous_mm=(lo, hi) puts it that far from the previous fault (the last in `avoid`),
+    e.g. two breaks close together that leave a short loose piece between them. Returns (new mask, Fault).
     """
     new, region, center, delta, radius = _place_cut(
-        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target
+        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target, near_previous_mm
     )
     fault = Fault("gap", center, float(length_mm), int(region.sum()), delta, True,
                   {"vessel_radius_mm": round(radius, 2)})
@@ -61,28 +62,38 @@ def add_gap(mask, spacing, length_mm, rng, avoid=(), min_separation_mm=15.0, max
 
 
 def add_occlusion(mask, image, spacing, length_mm, rng, dim_hu=40.0, noise_hu=10.0,
-                  avoid=(), min_separation_mm=15.0, max_tries=20, target=None):
+                  avoid=(), min_separation_mm=15.0, max_tries=20, target=None, dim_fraction=None,
+                  near_previous_mm=None):
     """Like add_gap, but the CT is darkened to soft-tissue HU where the lumen was removed.
 
     That is what a real occlusion looks like: no contrast gets through, so there is nothing to
-    segment. An agent that bridges this has invented a vessel. Returns (new mask, new image, Fault).
+    segment. An agent that bridges this has invented a vessel. With `dim_fraction`, the lumen is
+    darkened to that fraction of its own brightness instead (e.g. 0.5: half dark, a hard call between
+    a blocked vessel and a dim one). Returns (new mask, new image, Fault).
     """
     new, region, center, delta, radius = _place_cut(
-        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target
+        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target, near_previous_mm
     )
     img = np.array(image, copy=True)
+    details = {"vessel_radius_mm": round(radius, 2)}
+    if dim_fraction is not None:
+        lumen_hu = float(np.median(img[region]))
+        dim_hu, noise_hu = dim_fraction * lumen_hu, dim_fraction * noise_hu
+        details.update(dim_fraction=float(dim_fraction), lumen_hu=round(lumen_hu, 1))
     img[region] = (dim_hu + rng.normal(0.0, noise_hu, int(region.sum()))).astype(img.dtype)
-    fault = Fault("occlusion", center, float(length_mm), int(region.sum()), delta, False,
-                  {"vessel_radius_mm": round(radius, 2), "dim_hu": dim_hu})
+    details["dim_hu"] = round(float(dim_hu), 1)
+    fault = Fault("occlusion", center, float(length_mm), int(region.sum()), delta, False, details)
     return new, img, fault
 
 
-def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target=None):
+def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target=None,
+               near_previous_mm=None):
     """Pick a spot on a plain segment (away from tips, branches and earlier faults) and cut there.
 
     The cut is a short cylinder across the vessel, `length_mm` long along the local centerline
-    direction. If it is at least one voxel long, every 6-connected path has to step inside it, so the
-    vessel always comes apart. Each try is checked anyway, and only cuts that split the vessel count.
+    direction. A cut only counts if the vessel just before it and just after it end up in different
+    pieces: counting pieces is not enough, since a cut can leave a loose voxel (one more piece) while
+    the vessel stays joined to the tree some other way.
     """
     mask = np.asarray(mask) > 0
     target = _check_target(target, mask)
@@ -92,7 +103,12 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
     pts = np.argwhere(graph.skeleton)
     nodes = np.concatenate([graph.endpoints, graph.branch_points])
     ok = _far_from(pts, nodes, spacing, length_mm / 2 + 5.0)
-    ok &= _far_from(pts, avoid, spacing, min_separation_mm)
+    if near_previous_mm is not None and len(avoid):
+        lo, hi = near_previous_mm
+        d = np.linalg.norm((pts - np.asarray(avoid[-1])) * np.asarray(spacing, float), axis=1)
+        ok &= (d >= lo) & (d <= hi) & _far_from(pts, avoid[:-1], spacing, min_separation_mm)
+    else:
+        ok &= _far_from(pts, avoid, spacing, min_separation_mm)
     ok &= _in_target(pts, target)
     candidates = pts[ok]
     if len(candidates) == 0:
@@ -108,7 +124,7 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
             region &= target
         new = mask & ~region
         delta = count_pieces(new) - before
-        if delta >= 1:
+        if delta >= 1 and _splits(new, spacing, c, direction, length_mm, radius):
             return new, region, tuple(int(v) for v in c), delta, radius
     raise ValueError(f"no cut split the vessel in {max_tries} tries")
 
@@ -125,6 +141,22 @@ def _cut_region(mask, spacing, center, direction, length_mm, radius_mm):
     region = np.zeros(mask.shape, bool)
     region[box] = inside.reshape(sub.shape) & sub
     return region
+
+
+def _splits(new, spacing, center, direction, length_mm, radius_mm, side_mm=3.0):
+    """True if the vessel just before the cut and just after it lie in different pieces of `new`."""
+    box, lo = _box(center, length_mm / 2 + side_mm + 2.0 * radius_mm + 3.0, spacing, new.shape)
+    sub = new[box]
+    rel = (np.indices(sub.shape).reshape(3, -1).T + lo - center) * np.asarray(spacing, float)
+    along = (rel @ direction).reshape(sub.shape)
+    perp = np.linalg.norm(rel - (rel @ direction)[:, None] * direction, axis=1).reshape(sub.shape)
+    near_axis = sub & (perp <= radius_mm + 1.0)
+    before = near_axis & (along < -length_mm / 2) & (along >= -length_mm / 2 - side_mm)
+    after = near_axis & (along >= length_mm / 2) & (along < length_mm / 2 + side_mm)
+    if not before.any() or not after.any():
+        return False
+    labels = label_pieces(new)[0][box]
+    return not set(np.unique(labels[before])) & set(np.unique(labels[after]))
 
 
 def _direction(skel_pts, center, spacing, radius_mm):

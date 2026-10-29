@@ -323,3 +323,16 @@ def test_doubts_survive_a_round_trip_and_old_reports_still_load():
     for f in old["findings"]:
         del f["doubts"]  # reports saved before doubts existed
     assert QCReport.from_dict(old).findings[0].sure
+
+
+def test_break_sampled_on_few_anatomy_voxels_is_unsure():
+    ref = straight_vessel()
+    broken, fault = add_gap(ref, ISO, 6.0, rng())
+    labels = (ref & broken).astype(np.int16)  # the anatomy map has the vessel, but in the break ...
+    labels[tuple(np.argwhere(ref & ~broken)[:5].T)] = 1  # ... only 5 voxels (it sits off the vessel there)
+    anatomy = AnatomyMap({"t": labels}, {"t": {1: "common_carotid_artery_left"}})
+    [f] = check_mask(broken, ISO, image=ct_like(ref), anatomy=anatomy).findings
+    assert any("anatomy voxels" in d for d in f.doubts), f.doubts
+    full_map = AnatomyMap({"t": ref.astype(np.int16)}, {"t": {1: "common_carotid_artery_left"}})
+    [g] = check_mask(broken, ISO, image=ct_like(ref), anatomy=full_map).findings
+    assert not any("anatomy voxels" in d for d in g.doubts)  # the map covers the whole break

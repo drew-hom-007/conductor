@@ -61,8 +61,15 @@ internal/external carotid labels, so bifurcation faults aren't covered yet.
    runs the `total` and `headneck_bones_vessels` tasks once per distinct CT and links the label maps
    into each case as `anatomy/` (~4–5 min per CT on an Apple-silicon laptop; 39 CTs).
 4. `examples/public_demo/run_qc.py <bench> <run> [--anatomy]` runs QC on `cases/` only (it never opens
-   the keys); `run_repair.py <bench> <run>` repairs every case from those findings and re-checks it;
+   the keys); `run_repair.py <bench> <run> [--sure-only]` repairs every case from those findings and
+   re-checks it (`--sure-only`: repair only findings without doubts, queue the rest for review);
    `score_run.py <bench> <run>` scores the findings and, if repairs exist, the repairs.
+
+A **hard set** (`make_cases.py ... 3 --hard`, seed 3) holds the cases the rules find hard to call:
+a long gap (12–20 mm) with a stray only 1.5–3 mm from the vessel wall, an occlusion darkened to only
+30–60% of the vessel's brightness (close to the gap/occlusion cutoff) plus a gap, two gaps 12–20 mm
+apart, and a control. The generator only accepts a cut if the vessel just before and just after it end
+up in different pieces (a cut that leaves a loose voxel while the vessel stays joined doesn't count).
 
 ### Results: rule-based QC with an anatomy map (v4)
 
@@ -134,6 +141,35 @@ The true vessel there is fairly bright (196 HU), but QC sampled the CT on only 8
 anatomy map's artery, which sits slightly off the real vessel at that spot. A doubt for "CT sampled on
 very few anatomy voxels" is the obvious addition; it has to be checked on a fresh set. CT only: that
 same case, a stray called an occlusion, and one stray called a gap (a dangerous bridge) on seed 2.
+That doubt now exists ("CT sampled on only N anatomy voxels; a full vessel would have about M").
+
+### The hard set: where the rules go wrong
+
+Rules run once on the hard set (52 cases, 39 broken), then repaired two ways: **repair everything**
+QC found, or **repair only sure findings** and queue the rest for a person.
+
+| Hard set | CT only | With anatomy map |
+|---|---|---|
+| Broken cases flagged · controls flagged | 39/39 · 0/13 | 39/39 · 0/13 |
+| Gaps found · strays found | 50/52 · 13/13 | 52/52 · 13/13 |
+| Half-dark occlusions called occlusion | 9/13 | 9/13 |
+| Wrong calls marked unsure | **6 of 6** | **4 of 4** |
+| *Repair everything:* occlusions filled | **4** | **4** |
+| *Repair everything:* cases with > 50 mm³ added outside the vessel | 0 | 2 |
+| *Repair only sure findings:* occlusions filled · > 50 mm³ outside | **0 · 0** | **0 · 0** |
+| *Repair only sure findings:* cases queued for a person | 31 of 52 | 29 of 52 |
+
+- The rules call 4 occlusions darkened to 0.52–0.59x of the vessel "gaps" and bridge them: they fill
+  blocked arteries. With the anatomy map, two 23–24 mm gaps get a straight bridge that cuts a corner
+  outside the curving vessel (374 and 189 mm³). Every one of these came from a finding marked unsure.
+- So the safe rules-only policy is "repair what you're sure of, queue the rest": nothing dangerous
+  happens, but more than half of the hard cases go to a person. **That is the bar for the agent: keep
+  the dangerous calls at zero and send fewer cases to a person.**
+- The "long break" doubt measures the distance between the centerline ends, which stop short of the
+  cut faces, so a 4 mm cut can show 15 mm between ends; 5 of the 13 double-gap cases were queued for
+  this, a borderline brightness, or a break sampled on few anatomy voxels. Measuring the gap between the vessel walls instead would queue
+  fewer easy cases (not changed: the hard set is now the agent's development set, so the rules stay as
+  they were scored).
 
 ### Repairs (step 4, tools only, no AI yet)
 
