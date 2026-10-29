@@ -262,3 +262,64 @@ def test_bright_blob_inside_a_gland_is_a_stray_with_anatomy():
     anatomy = AnatomyMap({"t": labels}, {"t": {1: "common_carotid_artery_left", 2: "thyroid_gland"}})
     [f] = check_mask(artery | blob, ISO, image=ct, anatomy=anatomy).findings
     assert f.kind == "stray_piece" and f.evidence["decided_by"] == "anatomy"
+
+
+# --- doubts: how sure each finding is ---
+
+
+def test_clear_cut_findings_are_sure():
+    ref = straight_vessel()
+    plan = [{"kind": "gap", "length_mm": 4}, {"kind": "occlusion", "length_mm": 6}, {"kind": "stray_piece"}]
+    broken, ct, _ = make_case(ref, ISO, plan, seed=5, image=ct_like(ref))
+    findings = check_mask(broken, ISO, image=ct).findings
+    assert sorted(f.kind for f in findings) == ["gap", "occlusion", "stray_piece"]
+    assert all(f.sure for f in findings), [f.doubts for f in findings]
+
+
+def test_break_that_is_half_dark_is_unsure():
+    ref = straight_vessel()
+    broken, ct, fault = add_occlusion(ref, ct_like(ref), ISO, 6.0, rng(), dim_hu=190)  # ~0.5x the vessel
+    [f] = check_mask(broken, ISO, image=ct).findings
+    assert not f.sure and "close to the 0.5 cutoff" in f.doubts[0]
+
+
+def test_long_break_is_unsure_even_when_bright():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[40:60] = False  # 20 mm
+    [f] = check_mask(broken, ISO, image=ct_like(ref)).findings
+    assert f.kind == "gap" and any("long break" in d for d in f.doubts)
+
+
+def test_without_ct_every_call_is_unsure():
+    ref = straight_vessel()
+    broken, _ = add_stray_piece(ref, ISO, rng(), radius_mm=2.0)
+    broken, _ = add_gap(broken, ISO, 4.0, rng(1), avoid=[])
+    findings = check_mask(broken, ISO).findings
+    assert len(findings) == 2 and not any(f.sure for f in findings)
+
+
+def test_missing_branch_from_the_pairing_rule_is_unsure():
+    whole, _, high_x = fork()
+    broken, _ = remove_branch(whole, ISO, rng(), target=high_x)
+    [f] = check_mask(broken, ISO, image=neck_ct(whole), affine=HEAD_UP_AFFINE, paired_top_branches=True).findings
+    assert f.kind == "missing_branch" and "mirrored" in f.doubts[0]
+
+
+def test_missing_branch_from_anatomy_is_sure_when_long():
+    whole, low_x, high_x = fork()
+    broken, _ = remove_branch(whole, ISO, rng(), target=high_x)
+    [f] = check_mask(broken, ISO, anatomy=fork_anatomy(whole, low_x, high_x), expected_arteries=CCAS).findings
+    assert f.sure
+
+
+def test_doubts_survive_a_round_trip_and_old_reports_still_load():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[40:60] = False
+    report = check_mask(broken, ISO, image=ct_like(ref))
+    assert QCReport.from_dict(report.to_dict()) == report
+    old = report.to_dict()
+    for f in old["findings"]:
+        del f["doubts"]  # reports saved before doubts existed
+    assert QCReport.from_dict(old).findings[0].sure

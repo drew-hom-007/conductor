@@ -111,6 +111,30 @@ Errors on the check sets:
 - Seeds 1 and 2: **a gap was called an occlusion** once each (the safe direction: not bridged, sent to a
   person). The CT in the seed-1 gap is dark (48 HU vs 239 HU next to it).
 
+### How sure is each call? (doubts)
+
+Every finding lists its **doubts**: plain reasons it could be wrong. A brightness ratio within 0.15 of
+the 0.5 cutoff, an anatomy share under 80%, a break longer than 15 mm, or a call made without the CT or
+the anatomy map all count. A finding without doubts is "sure"; unsure ones are what an agent or a
+person should look at. The thresholds were set before scoring, and adding doubts changed no call.
+
+All three seeds together (156 cases):
+
+| | CT only | With anatomy map |
+|---|---|---|
+| Findings marked unsure | 95 of 186 | 34 of 195 |
+| Cases with any unsure finding (review load) | 81 | **31 (20%)** |
+| Wrong calls (misdiagnosed or false alarm) | 11 | 2 |
+| ... of which marked unsure | 8 | 1 |
+| Dangerous bridges marked unsure | 3 of 4 | (none made) |
+| Faults missed entirely (no finding, so no doubt to show) | 11 | 0 |
+
+The wrong calls that were still "sure": with the anatomy map, the seed-1 gap called an occlusion.
+The true vessel there is fairly bright (196 HU), but QC sampled the CT on only 8 voxels of the
+anatomy map's artery, which sits slightly off the real vessel at that spot. A doubt for "CT sampled on
+very few anatomy voxels" is the obvious addition; it has to be checked on a fresh set. CT only: that
+same case, a stray called an occlusion, and one stray called a gap (a dangerous bridge) on seed 2.
+
 ### Repairs (step 4, tools only, no AI yet)
 
 `run_repair.py` applies each finding: delete strays, bridge gaps (a tube between the two tips, as wide

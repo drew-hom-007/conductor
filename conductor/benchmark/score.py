@@ -84,13 +84,14 @@ def score_case(key: AnswerKey, findings: list[Finding]) -> CaseScore:
             kind = findings[j].kind
             outcome = "found" if kind == fault.kind else "misdiagnosed"
             score.outcomes.append({"fault": fault.kind, "finding": kind, "outcome": outcome,
-                                   "distance_mm": None if np.isinf(d) else round(d, 1)})
+                                   "distance_mm": None if np.isinf(d) else round(d, 1), "finding_index": j})
         else:
             score.outcomes.append({"fault": fault.kind, "finding": None, "outcome": "missed",
-                                   "distance_mm": None})
+                                   "distance_mm": None, "finding_index": None})
     for j, finding in enumerate(findings):
         if j not in used_findings:
-            score.false_alarms.append({"finding": finding.kind, "location_vox": finding.location_vox})
+            score.false_alarms.append({"finding": finding.kind, "location_vox": finding.location_vox,
+                                       "finding_index": j})
     return score
 
 

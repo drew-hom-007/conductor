@@ -14,14 +14,19 @@ Three passes, each based on numbers the agent (or a person) can check:
    (bridge it); dark = the vessel may really be blocked
    (an occlusion: don't bridge, ask a clinician).
 3. Missing branch. With an anatomy map (e.g. TotalSegmentator) and a list of expected arteries:
-   an expected artery that is mostly (more than half) outside the mask, over at least 20 mm, is
-   missing. Without one, an optional pairing rule (e.g. the two common carotids): paired vessels
+   a stretch of an expected artery at least 20 mm long that the mask doesn't contain (and that
+   doesn't sit between two pieces of the mask, which would be a break) is missing. Without one, an optional pairing rule (e.g. the two common carotids): paired vessels
    should reach about the same height on both sides of the body. If one side stops much lower,
    a branch is missing there; its likely position is the mirror image of the other side.
 
 An anatomy map also sharpens passes 1 and 2: a piece mostly inside a vein or bone is a stray even if
 it is bright (veins and arteries have the same HU), a piece inside an artery is a fragment, and where
 the anatomy map sees artery inside a break the CT is sampled there instead of along a straight line.
+
+Every finding lists its doubts: plain reasons the call could be wrong (a value close to a cutoff,
+a decision made without the CT or the anatomy map, a long straight bridge). A finding without doubts
+is "sure"; unsure findings are the ones to hand to an agent or a person. The doubt thresholds below
+were set from reasoning before looking at how they score, not tuned on the benchmark.
 
 Fault names match conductor.benchmark so findings can be scored against answer keys.
 """
@@ -46,6 +51,12 @@ ACTIONS = {
     "missing_branch": "add the missing branch",
 }
 
+# Doubt thresholds (see the module docstring).
+NEAR_CUTOFF = 0.15  # a brightness ratio within this of `dark_fraction` is too close to call
+CLEAR_SHARE = 0.8  # an anatomy decision on a smaller share than this is not clear-cut
+LONG_BREAK_MM = 15.0  # a straight bridge longer than this may cut a corner of a curving vessel
+SHORT_MISSING_MM = 30.0  # a missing stretch shorter than this may be the anatomy map overreaching
+
 
 @dataclass
 class Finding:
@@ -54,6 +65,11 @@ class Finding:
     size_mm: float | None
     action: str
     evidence: dict = field(default_factory=dict)
+    doubts: list[str] = field(default_factory=list)  # empty = sure
+
+    @property
+    def sure(self) -> bool:
+        return not self.doubts
 
 
 @dataclass
@@ -116,9 +132,12 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
             kinds = where["share_by_kind"]
             evidence["anatomy"] = {"inside": dict(list(where["inside"].items())[:3]), "share_by_kind": kinds}
         not_artery = kinds.get("vein", 0) + kinds.get("bone", 0) + kinds.get("other", 0)
+        doubts = []
         if not_artery >= 0.5 and kinds.get("artery", 0) < 0.2:
             is_stray = True  # inside a vein, bone or organ (e.g. the thyroid): not this artery, however bright
             evidence["decided_by"] = "anatomy"
+            if not_artery < CLEAR_SHARE:
+                doubts.append(f"only {not_artery:.0%} of it lies in non-artery tissue")
         elif kinds.get("artery", 0) >= 0.5:
             is_stray = False  # inside an artery: a cut-off piece of the tree
             evidence["decided_by"] = "anatomy"
@@ -128,13 +147,19 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
             ref = vessel_hu if ref is None else ref
             evidence.update(piece_median_hu=round(hu, 1), nearby_vessel_hu=round(ref, 1))
             is_stray = hu < dark_fraction * ref
+            ratio = hu / ref if ref else 0.0
+            if abs(ratio - dark_fraction) < NEAR_CUTOFF:
+                doubts.append(f"brightness {ratio:.2f}x the nearby vessel, close to the {dark_fraction} cutoff")
+            if kinds.get("artery", 0) >= 0.2:
+                doubts.append(f"{kinds['artery']:.0%} of it lies in an artery on the anatomy map")
         else:
             is_stray = volume <= stray_max_mm3
+            doubts.append("no CT: decided by size alone")
         if is_stray:
             center = np.round(ndimage.center_of_mass(piece)).astype(int) + lo
             diameter = (6 * volume / np.pi) ** (1 / 3)
             findings.append(Finding("stray_piece", _tup(center), round(diameter, 1),
-                                    ACTIONS["stray_piece"], evidence))
+                                    ACTIONS["stray_piece"], evidence, doubts))
         else:
             fragments.append(i)
 
@@ -225,6 +250,7 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
         evidence = {"tip_distance_mm": round(tip_mm, 1),
                     "tips_vox": [list(_tup(ea + lo)), list(_tup(eb + lo))]}
         kind = "gap"
+        doubts = []
         in_gap = None
         if artery is not None:  # artery the anatomy map sees inside the break, outside the mask
             mid = (ea + eb) / 2
@@ -246,8 +272,19 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
                             nearby_vessel_hu=None if ref is None else round(ref, 1))
             if hu is not None and ref is not None and hu < dark_fraction * ref:
                 kind = "occlusion"
+            if hu is None or not ref:
+                doubts.append("could not compare the CT in the break with the vessel")
+            elif abs(hu / ref - dark_fraction) < NEAR_CUTOFF:
+                doubts.append(f"brightness in the break {hu / ref:.2f}x the vessel, close to the "
+                              f"{dark_fraction} cutoff between gap and occlusion")
+            if evidence["gap_hu_sampled"] == "straight line between tips" and tip_mm > LONG_BREAK_MM:
+                doubts.append(f"CT sampled on a straight {tip_mm:.0f} mm line; a curving vessel may leave it")
+        else:
+            doubts.append("no CT: a gap and an occlusion can't be told apart")
+        if kind == "gap" and tip_mm > LONG_BREAK_MM:
+            doubts.append(f"long break ({tip_mm:.0f} mm between tips): a straight bridge may cut a corner")
         center = np.round((ea + eb) / 2).astype(int) + lo
-        out.append(Finding(kind, _tup(center), round(gap_mm, 1), ACTIONS[kind], evidence))
+        out.append(Finding(kind, _tup(center), round(gap_mm, 1), ACTIONS[kind], evidence, doubts))
     return out
 
 
@@ -277,9 +314,11 @@ def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0) -> lis
             continue
         biggest, length = found
         center = np.round(ndimage.center_of_mass(biggest)).astype(int)
+        doubts = ([f"only {length:.0f} mm missing: the anatomy map may reach further than the vessel"]
+                  if length < SHORT_MISSING_MM else [])
         out.append(Finding("missing_branch", _tup(center), round(length, 1), ACTIONS["missing_branch"],
                            {"structure": name, "share_in_mask": round(covered, 2),
-                            "missing_length_mm": round(length, 1), "decided_by": "anatomy"}))
+                            "missing_length_mm": round(length, 1), "decided_by": "anatomy"}, doubts))
     return out
 
 
@@ -316,8 +355,11 @@ def _missing_paired_branch(vessel, sp, affine, image, lo, max_drop_mm) -> Findin
     evidence = {"missing_side": names[0] if missing_on_low else names[1],
                 "height_difference_mm": round(float(drop), 1),
                 "midline_index": round(float(midline + lo[lr]), 1), "midline_from": midline_from}
+    doubts = ["no anatomy map: the position is mirrored from the other side"]
+    if midline_from != "airway":
+        doubts.append(f"body midline taken from the {midline_from}, not the airway")
     return Finding("missing_branch", _tup(np.round(c).astype(int) + lo), None,
-                   ACTIONS["missing_branch"], evidence)
+                   ACTIONS["missing_branch"], evidence, doubts)
 
 
 def _tip_to_tip(ta, oa, tb, ob, sp, path_ok=None):
