@@ -9,7 +9,7 @@ human to approve.
 
 > Status: early work in progress. Done: core metrics (step 1), the broken-vessel benchmark (step 2),
 > a rule-based QC check scored against it (step 3), the repair tools with an anatomy map, and the agent's
-> tool layer with a scripted agent (step 4; connecting a local AI model comes next).
+> tool layer with a scripted agent and a local AI model driving it (step 4).
 
 ## What's here so far
 
@@ -201,6 +201,44 @@ unsure goes to a person. It tests the tool layer without a model and is a second
 about 6 tool calls per case, with no tool errors. Note that the hard set was used to develop the tools
 (one fix: the darkest-stretch reading ignored stretches of 1–2 rim voxels, which read dark and queued
 clearly bright gaps), so the final comparison needs another fresh hard set.
+
+### A local AI model as the agent (qwen3:8b)
+
+`conductor.agent.model.model_agent` lets a tool-using language model drive the same `CaseSession`. It
+uses the official Anthropic Python SDK (`pip install -e ".[agent]"`) pointed at a **local model served
+by [Ollama](https://ollama.com)**, which accepts the same Messages API: free, offline, and no case data
+leaves the machine. The same code talks to Claude with an API key instead.
+
+```bash
+ollama pull qwen3:8b   # 5.2 GB, Apache 2.0
+.venv/bin/python examples/public_demo/run_agent.py data/benchmark_hard qc_v42 --model qwen3:8b
+```
+
+First try (3 cases): the model bridged a half-dark occlusion (0.59x the vessel) without looking at the
+evidence and called the case repaired, the same dangerous call the plain rules make. So the tools were
+tightened, in code: an unsure finding can't be edited before the agent has looked at it, and an unsure
+gap is only bridged if the CT along the chosen path is clearly bright (median at least 0.7x, no 2 mm
+stretch below 0.5). The model decides inside those limits. The scripted agent already followed that
+rule, and its results didn't change.
+
+| Hard set, the 29 unsure cases | Scripted agent | **qwen3:8b** (laptop, local) |
+|---|---|---|
+| Occlusions filled | 0 | **0** |
+| Added outside the true vessel | 0 mm³ | 10 mm³ (no case over 50) |
+| Cases to a person (unsure) | 11 | 12 |
+| Cases to a clinician (possible occlusion) | 9 | 8 |
+| Tool calls refused by the safety rules | 0 | 18 |
+| Time per case | ~5 s | ~2 min (median, M3 Pro on battery) |
+| Model tokens, all 29 cases | – | 62k in, 54k out |
+
+- **Where the model does better:** it looks at an unsure stray and deletes it (the script queues every
+  unsure stray), and it picks the straight path when the anatomy path has a dark rim spot (2 cases).
+- **Where it does worse:** after a "look first" refusal it often gives up and asks for a person instead
+  of looking and trying again, and it is over-cautious about long breaks it could have bridged.
+- **The tool rules mattered:** the model tried to bridge an unsure gap without looking 14 times; all
+  were refused. With the rules, an 8-billion-parameter model on a laptop is as safe as the script and
+  about as useful. A bigger model, or one that retries after a refusal, is the next thing to measure,
+  on a fresh hard set (this one was used to develop the tools).
 
 ### Repairs (step 4, tools only, no AI yet)
 

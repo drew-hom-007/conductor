@@ -168,3 +168,132 @@ def test_darkest_stretch_ignores_nearly_empty_bins():
     out = _binned_ratios(pts, np.array([10, 2, 2]), np.array([30, 2, 2]), np.ones(3), image, 300.0)
     assert out["ratios"][-1] == 0.1 and out["samples_per_bin"][-1] == 1
     assert out["darkest"] == 1.0  # the single-voxel bin doesn't decide
+
+
+# --- the model-driven agent, with a fake model (no network) ---
+
+from types import SimpleNamespace as NS  # noqa: E402
+
+from conductor.agent.model import model_agent  # noqa: E402
+
+
+class FakeModel:
+    """Plays back a fixed list of turns; each turn is a list of (tool name, input) calls, or a text reply."""
+
+    def __init__(self, turns):
+        self.turns, self.seen = list(turns), []
+        self.messages = self
+
+    def create(self, **kw):
+        self.seen.append(kw["messages"][-1])
+        turn = self.turns.pop(0) if self.turns else "I am done."
+        if isinstance(turn, str):
+            content = [NS(type="text", text=turn)]
+        else:
+            content = [NS(type="tool_use", id=f"t{i}", name=n, input=a) for i, (n, a) in enumerate(turn)]
+        return NS(content=content, stop_reason="tool_use" if content[0].type == "tool_use" else "end_turn",
+                  usage=NS(input_tokens=100, output_tokens=20))
+
+
+def gap_case():
+    ref = straight_vessel()
+    broken, ct, _ = make_case(ref, ISO, [{"kind": "gap", "length_mm": 4}], seed=1, image=ct_like(ref))
+    return session_for(broken, ct, anatomy=artery_map(ref))
+
+
+def test_model_agent_runs_tools_until_finish():
+    s = gap_case()
+    model = FakeModel([[("look_at_break", {"finding": 0})],
+                       [("draft_bridge", {"finding": 0, "path": "anatomy", "reason": "bright, 1.0x"})],
+                       [("check_draft", {})],
+                       [("finish", {"decision": "repaired", "summary": "Bridged a bright gap."})]])
+    usage = model_agent(s, model, "fake")
+    r = s.result()
+    assert r.decision == "repaired" and count_pieces(r.draft) == 1
+    assert usage["model_calls"] == 4 and usage["input_tokens"] == 400
+    assert [e["tool"] for e in r.log] == ["list_findings", "look_at_break", "draft_bridge", "check_draft", "finish"]
+
+
+def test_tool_errors_go_back_to_the_model():
+    s = gap_case()
+    model = FakeModel([[("draft_bridge", {"finding": 7, "path": "straight", "reason": "x"})],
+                       [("finish", {"decision": "needs_person", "summary": "Unclear."})]])
+    model_agent(s, model, "fake")
+    [result] = model.seen[1]["content"]
+    assert result["is_error"] is True and "no finding 7" in result["content"]
+    assert s.result().errors == 1
+
+
+def test_a_model_that_never_finishes_leaves_the_case_for_a_person():
+    s = gap_case()
+    model = FakeModel([[("draft_bridge", {"finding": 0, "path": "straight", "reason": "x"})], "Done!", "Done!", "Done!"])
+    usage = model_agent(s, model, "fake", reminders=2)
+    r = s.result()
+    assert usage["no_tool_turns"] == 3 and r.decision == "needs_person"
+    assert np.array_equal(r.draft, s.original)  # the unchecked bridge never left the session
+
+
+def test_a_model_cannot_fill_an_occlusion():
+    ref = straight_vessel()
+    broken, ct, _ = add_occlusion(ref, ct_like(ref), ISO, 6.0, np.random.default_rng(0))
+    s = session_for(broken, ct, anatomy=artery_map(ref))
+    model = FakeModel([[("draft_bridge", {"finding": 0, "path": "anatomy", "reason": "looks fine"})],
+                       [("finish", {"decision": "repaired", "summary": "Fixed."})],
+                       [("finish", {"decision": "possible_occlusion", "summary": "Dark break."})]])
+    model_agent(s, model, "fake")
+    r = s.result()
+    assert r.decision == "possible_occlusion" and np.array_equal(r.draft, broken) and r.errors == 2
+
+
+# --- tightened tools: look first; unsure gaps only bridged when clearly bright ---
+
+
+def half_dark_case():
+    ref = straight_vessel()
+    broken, ct, _ = add_occlusion(ref, ct_like(ref), ISO, 6.0, np.random.default_rng(0), dim_fraction=0.58)
+    s = session_for(broken, ct, anatomy=artery_map(ref))
+    assert s.findings[0].kind == "gap" and not s.findings[0].sure  # QC alone would bridge it
+    return s, broken
+
+
+def test_an_unsure_gap_needs_a_look_and_a_clearly_bright_path():
+    s, broken = half_dark_case()
+    args = {"finding": 0, "path": "anatomy", "reason": "0.58x is above 0.5"}
+    assert "look_at_break" in s.call("draft_bridge", args)["error"]
+    s.call("look_at_break", {"finding": 0})
+    for path in ("anatomy", "straight"):
+        assert "not clearly bright" in s.call("draft_bridge", {**args, "path": path})["error"]
+    assert np.array_equal(s.draft, broken)
+
+
+def test_an_unsure_but_clearly_bright_gap_can_be_bridged_after_a_look():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[40:60] = False  # 20 mm: unsure only because it is long
+    s = session_for(broken, ct_like(ref), anatomy=artery_map(ref))
+    s.call("look_at_break", {"finding": 0})
+    assert s.call("draft_bridge", {"finding": 0, "path": "anatomy", "reason": "bright, 1.0x"})["ok"]
+
+
+def test_an_unsure_stray_needs_a_look_before_it_is_deleted():
+    ref = straight_vessel()
+    blob = np.zeros_like(ref)
+    blob[50:53, 20:23, 28:31] = True  # a separate blob next to the vessel
+    ct = ct_like(ref) + 100.0 * blob  # ~0.4x the vessel: a stray, but close to the 0.5 cutoff
+    s = session_for(ref | blob, ct)
+    [f] = s.findings
+    assert f.kind == "stray_piece" and not f.sure, f.doubts
+    assert "look_at_location" in s.call("draft_delete", {"finding": 0, "reason": "blob"})["error"]
+    s.call("look_at_location", {"finding": 0})
+    assert s.call("draft_delete", {"finding": 0, "reason": "blob, dimmer than the vessel"})["ok"]
+
+
+def test_a_model_that_skips_the_evidence_cannot_bridge_a_half_dark_break():
+    s, broken = half_dark_case()  # what qwen3:8b did on a hard case: bridge straight away, claim repaired
+    model = FakeModel([[("draft_bridge", {"finding": 0, "path": "anatomy", "reason": "0.58x, above 0.5"})],
+                       [("look_at_break", {"finding": 0})],
+                       [("draft_bridge", {"finding": 0, "path": "anatomy", "reason": "still above 0.5"})],
+                       [("finish", {"decision": "needs_person", "summary": "Half-dark break; a person should look."})]])
+    model_agent(s, model, "fake")
+    r = s.result()
+    assert r.decision == "needs_person" and np.array_equal(r.draft, broken) and r.errors == 2

@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+agent = ["anthropic>=2.3"]  # the model-driven agent (local Ollama or Claude)
 
 [tool.setuptools.packages.find]
 include = ["conductor*"]

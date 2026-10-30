@@ -7,6 +7,11 @@ answer key. The safety rules are enforced here, not left to the agent:
 - Edits only change the draft. The case's own mask is never modified.
 - A bridge is refused where QC called the break an occlusion, or where the CT along the chosen path is
   dark (below QC's dark cutoff): a blocked artery is never filled.
+- An unsure finding (one with doubts) can't be edited before the agent has looked at it
+  (look_at_break / look_at_location). An unsure gap is bridged only if the CT along the chosen path is
+  clearly bright (median at least `clear_ratio` of the vessel, no 2 mm stretch below the dark cutoff):
+  a half-dark break is never bridged by an agent, it goes to a person. The model decides inside these
+  limits; it can't widen them.
 - "repaired" is only accepted if the draft was checked after the last edit and QC found nothing left.
 - What leaves the session is the last draft that passed a check (no new problems): unchecked or failed
   edits never go out.
@@ -56,17 +61,21 @@ TOOLS = [
     {"name": "draft_bridge",
      "description": "Bridge a gap in the draft: 'straight' fills a tube between the two ends; 'anatomy' fills "
                     "the anatomy map's artery inside the break (follows a curving vessel). Refused for "
-                    "occlusions and where the CT along the path is dark.",
+                    "occlusions and where the CT along the path is dark. For an unsure gap (one with doubts): "
+                    "call look_at_break first, and it is only allowed if that path is clearly bright (median "
+                    "at least 0.7x the vessel, no 2 mm stretch below 0.5); otherwise leave it for a person.",
      "input_schema": {"type": "object", "properties": {
          "finding": _FINDING,
          "path": {"type": "string", "enum": ["straight", "anatomy"]},
          "reason": _REASON}, "required": ["finding", "path", "reason"]}},
     {"name": "draft_delete",
-     "description": "Delete the stray piece at a stray_piece finding from the draft (refused for the main tree).",
+     "description": "Delete the stray piece at a stray_piece finding from the draft (refused for the main tree). "
+                    "For an unsure stray, call look_at_location first.",
      "input_schema": {"type": "object", "properties": {"finding": _FINDING, "reason": _REASON},
                       "required": ["finding", "reason"]}},
     {"name": "draft_add_missing",
-     "description": "Add a missing artery to the draft from the anatomy map (missing_branch findings).",
+     "description": "Add a missing artery to the draft from the anatomy map (missing_branch findings). "
+                    "For an unsure one, call look_at_location first.",
      "input_schema": {"type": "object", "properties": {"finding": _FINDING, "reason": _REASON},
                       "required": ["finding", "reason"]}},
     {"name": "check_draft",
@@ -104,7 +113,7 @@ class SessionResult:
 class CaseSession:
     def __init__(self, mask, spacing, findings: list[Finding], image=None, affine=None,
                  anatomy: AnatomyMap | None = None, qc_options: dict | None = None, max_calls: int = 25,
-                 dark_fraction: float = 0.5):
+                 dark_fraction: float = 0.5, clear_ratio: float = 0.7):
         self.original = np.asarray(mask) > 0
         self.sp = np.asarray(spacing, float)
         self.findings = list(findings)
@@ -123,6 +132,8 @@ class CaseSession:
         self.log: list[dict] = []
         self.decision: str | None = None
         self.summary = ""
+        self.clear_ratio = clear_ratio
+        self.looked: set[int] = set()  # findings the agent has looked at
         self.calls = self.errors = self.rollbacks = 0
         self.t0 = time.time()
         self.vessel_hu = None
@@ -189,6 +200,7 @@ class CaseSession:
         out["anatomy_artery_voxels"] = None if art is None else int(len(art))
         out["anatomy_path"] = None if art is None or not len(art) else _binned_ratios(art, a, b, self.sp,
                                                                                      self.image, ref)
+        self.looked.add(finding)
         return out
 
     def _look_at_location(self, finding):
@@ -204,7 +216,10 @@ class CaseSession:
             out["ct_in_mask_vs_vessel"] = (round(float(np.median(self.image[inside])) / self.vessel_hu, 2)
                                            if inside.any() else None)
             out["ct_around_vs_vessel"] = round(float(np.median(self.image[ball & ~self.draft])) / self.vessel_hu, 2)
-        return out or {"error": "no anatomy map or CT to look at"}
+        if not out:
+            return {"error": "no anatomy map or CT to look at"}
+        self.looked.add(finding)
+        return out
 
     # --- editing the draft ------------------------------------------------------------------------
 
@@ -215,6 +230,10 @@ class CaseSession:
         if f.kind != "gap" or "tips_vox" not in f.evidence:
             return {"error": f"finding {finding} is a {f.kind}, not a gap"}
         a, b = (np.asarray(t) for t in f.evidence["tips_vox"])
+        if f.doubts:
+            refused = self._unsure_gap_refusal(finding, f, a, b, path)
+            if refused:
+                return {"error": refused}
         if path == "straight":
             new, added = bridge(self.draft, self.sp, a, b)
         else:
@@ -244,6 +263,8 @@ class CaseSession:
         f = self.findings[finding]
         if f.kind != "stray_piece":
             return {"error": f"finding {finding} is a {f.kind}, not a stray_piece"}
+        if f.doubts and finding not in self.looked:
+            return {"error": "this finding is unsure: call look_at_location on it first"}
         new, removed = remove_piece(self.draft, f.location_vox)
         if not removed:
             return {"error": "refused: that piece is the main vessel tree"}
@@ -257,6 +278,8 @@ class CaseSession:
         f = self.findings[finding]
         if f.kind != "missing_branch":
             return {"error": f"finding {finding} is a {f.kind}, not a missing_branch"}
+        if f.doubts and finding not in self.looked:
+            return {"error": "this finding is unsure: call look_at_location on it first"}
         s = None if self.anatomy is None else self.anatomy.structure(f.evidence.get("structure", ""))
         if s is None:
             return {"error": "no anatomy map structure for this finding"}
@@ -310,6 +333,23 @@ class CaseSession:
         return {"ok": True, "decision": decision}
 
     # --- helpers ----------------------------------------------------------------------------------
+
+    def _unsure_gap_refusal(self, finding, f, a, b, path) -> str | None:
+        """Why an unsure gap may not be bridged along `path` (None if it may)."""
+        if finding not in self.looked:
+            return "this gap is unsure: call look_at_break on it first"
+        if self.image is None:
+            return "no CT to confirm the break is bright: leave it for a person"
+        ref = f.evidence.get("nearby_vessel_hu") or self.vessel_hu
+        pts = self._line_points(a, b) if path == "straight" else self._artery_in_break(a, b)
+        profile = None if pts is None or not len(pts) else _binned_ratios(pts, a, b, self.sp, self.image, ref)
+        if profile is None:
+            return f"no CT samples along the {path} path: leave it for a person"
+        if profile["median"] < self.clear_ratio or profile["darkest"] < self.dark_fraction:
+            return (f"refused: this unsure break is not clearly bright along the {path} path (median "
+                    f"{profile['median']}x, darkest {profile['darkest']}x; needs at least {self.clear_ratio}x "
+                    f"and no stretch below {self.dark_fraction}x). Leave it for a person or a clinician.")
+        return None
 
     def _artery_in_break(self, a, b):
         """Anatomy-map artery voxels outside the draft, between the two ends of the break; None without a map.
