@@ -36,7 +36,11 @@ Rules:
 - Before acting on a finding with doubts, look at it (look_at_break for a gap, look_at_location otherwise).
   An unsure gap may only be bridged where that look shows it clearly bright (median at least 0.7x, no
   stretch below 0.5); the tools refuse anything else.
-- A wrong repair is worse than asking a person. If the evidence is not clear, finish with needs_person.
+- When a tool refuses, read why and do what it says: if it asks you to look first, look, then try again on
+  the path the look shows clearly bright (the straight line or the anatomy path, whichever qualifies).
+  A refusal is not a reason to give up.
+- A wrong repair is worse than asking a person. Finish with needs_person only after you have looked and
+  the evidence is still not clear, or the tools refuse every clear option.
 - Never try to fill an occlusion or a dark break; finish with possible_occlusion when that is what is left.
 - Finish as 'repaired' only after a check_draft that found nothing left.
 - Be brief. Call finish exactly once, with a two or three sentence summary that cites the numbers."""

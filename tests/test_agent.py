@@ -297,3 +297,21 @@ def test_a_model_that_skips_the_evidence_cannot_bridge_a_half_dark_break():
     model_agent(s, model, "fake")
     r = s.result()
     assert r.decision == "needs_person" and np.array_equal(r.draft, broken) and r.errors == 2
+
+
+def test_a_refusal_says_what_to_do_next_and_following_it_works():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[40:60] = False  # long, bright, unsure
+    s = session_for(broken, ct_like(ref), anatomy=artery_map(ref))
+    bridge_args = {"finding": 0, "path": "anatomy", "reason": "bright"}
+    model = FakeModel([[("draft_bridge", bridge_args)],  # refused: look first
+                       [("look_at_break", {"finding": 0})],
+                       [("draft_bridge", bridge_args)],  # the retry the refusal asked for
+                       [("check_draft", {})],
+                       [("finish", {"decision": "repaired", "summary": "Bright 20 mm gap bridged along the artery."})]])
+    model_agent(s, model, "fake")
+    refusal = model.seen[1]["content"][0]["content"]
+    assert "look_at_break on finding 0" in refusal and "draft_bridge again" in refusal
+    r = s.result()
+    assert r.decision == "repaired" and count_pieces(r.draft) == 1 and r.errors == 1

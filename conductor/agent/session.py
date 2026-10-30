@@ -264,7 +264,8 @@ class CaseSession:
         if f.kind != "stray_piece":
             return {"error": f"finding {finding} is a {f.kind}, not a stray_piece"}
         if f.doubts and finding not in self.looked:
-            return {"error": "this finding is unsure: call look_at_location on it first"}
+            return {"error": f"this finding is unsure: call look_at_location on finding {finding} first, "
+                             "then call this tool again if the look supports it"}
         new, removed = remove_piece(self.draft, f.location_vox)
         if not removed:
             return {"error": "refused: that piece is the main vessel tree"}
@@ -279,7 +280,8 @@ class CaseSession:
         if f.kind != "missing_branch":
             return {"error": f"finding {finding} is a {f.kind}, not a missing_branch"}
         if f.doubts and finding not in self.looked:
-            return {"error": "this finding is unsure: call look_at_location on it first"}
+            return {"error": f"this finding is unsure: call look_at_location on finding {finding} first, "
+                             "then call this tool again if the look supports it"}
         s = None if self.anatomy is None else self.anatomy.structure(f.evidence.get("structure", ""))
         if s is None:
             return {"error": "no anatomy map structure for this finding"}
@@ -326,7 +328,9 @@ class CaseSession:
                 return {"error": "the last check found new problems: discard_draft, then finish"}
             if self.last_check.findings:
                 left = ", ".join(f.kind for f in self.last_check.findings)
-                return {"error": f"QC still finds: {left}. Finish as 'needs_person' or 'possible_occlusion'"}
+                return {"error": f"QC still finds: {left}. Fix it if the evidence is clear (look at it first if it is "
+                                 "unsure), then check_draft again; finish as 'needs_person' or 'possible_occlusion' "
+                                 "only if it can't be fixed"}
         self.decision, self.summary = decision, summary
         if decision != "repaired":
             self.actions.append({"finding": None, "done": f"queued for review: {decision}"})
@@ -337,7 +341,8 @@ class CaseSession:
     def _unsure_gap_refusal(self, finding, f, a, b, path) -> str | None:
         """Why an unsure gap may not be bridged along `path` (None if it may)."""
         if finding not in self.looked:
-            return "this gap is unsure: call look_at_break on it first"
+            return (f"this gap is unsure: call look_at_break on finding {finding} first, then call draft_bridge "
+                    "again on the path that the look shows clearly bright")
         if self.image is None:
             return "no CT to confirm the break is bright: leave it for a person"
         ref = f.evidence.get("nearby_vessel_hu") or self.vessel_hu

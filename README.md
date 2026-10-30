@@ -236,9 +236,26 @@ rule, and its results didn't change.
 - **Where it does worse:** after a "look first" refusal it often gives up and asks for a person instead
   of looking and trying again, and it is over-cautious about long breaks it could have bridged.
 - **The tool rules mattered:** the model tried to bridge an unsure gap without looking 14 times; all
-  were refused. With the rules, an 8-billion-parameter model on a laptop is as safe as the script and
-  about as useful. A bigger model, or one that retries after a refusal, is the next thing to measure,
-  on a fresh hard set (this one was used to develop the tools).
+  were refused.
+
+**Second run: refusals that say what to do next.** One refusal message practically told the model to
+give up ("finish as 'needs_person'"). Every refusal now names the next step ("call look_at_break on
+finding 0 first, then call draft_bridge again"), and the instructions say a refusal is not a reason to
+give up. The safety rules are unchanged. Scored by the right outcome for each of the 29 cases:
+
+| Hard set, 29 unsure cases | Scripted agent | qwen3:8b, first run | **qwen3:8b, retry prompt** |
+|---|---|---|---|
+| Repaired correctly | 11 | 11 | **15** |
+| Occlusion sent to a clinician, everything else fixed | 7 | 6 | **8** |
+| **Right outcome** | 18 | 17 | **23** |
+| Sent to a person | 11 | 12 | **4** |
+| Gap wrongly sent to a clinician as a possible occlusion | 0 | 0 | 2 |
+| Occlusions filled | 0 | 0 | **0** |
+
+The two wrong "possible occlusion" calls are cautious readings of borderline evidence: a break at exactly
+0.5x the vessel, and an anatomy path whose darkest stretch was 0.43x (the straight path was bright,
+and the first run used it). Caveat: the prompt and the refusal messages were adjusted on this set, so
+these numbers are optimistic; a fresh hard set is the honest check.
 
 ### Repairs (step 4, tools only, no AI yet)
 
