@@ -7,6 +7,8 @@ Each fault maker returns the changed mask and a Fault (one entry of the answer k
 | gap            | removes a short piece of vessel; the CT still shows contrast     | bridge it              |
 | occlusion      | removes a piece AND makes the CT dark there (real blocked artery) | flag it, NOT bridge it |
 | missing_branch | removes a whole terminal branch (e.g. a cut-off ICA tip)          | add it back            |
+| truncated_branch | removes the last part of a terminal branch (the model stopped early where the vessel thins) | add it back |
+| gap, at_origin | a gap right at a branch's origin, next to the vessel it leaves (e.g. a CCA cut off from the trunk) | bridge it to the right vessel |
 | stray_piece    | adds a small separate blob near the vessel                        | delete it              |
 | side_swap      | swaps two labels (e.g. right <-> left carotid)                    | swap them back         |
 
@@ -46,18 +48,26 @@ class Fault:
 
 
 def add_gap(mask, spacing, length_mm, rng, avoid=(), min_separation_mm=15.0, max_tries=20,
-            target=None, near_previous_mm=None):
+            target=None, near_previous_mm=None, at_origin_mm=None):
     """Remove a `length_mm` piece of vessel somewhere along a plain segment.
 
     The CT is left alone, so the vessel is still visible there: this is a model miss that should be
     bridged. near_previous_mm=(lo, hi) puts it that far from the previous fault (the last in `avoid`),
-    e.g. two breaks close together that leave a short loose piece between them. Returns (new mask, Fault).
+    e.g. two breaks close together that leave a short loose piece between them.
+    at_origin_mm=(lo, hi) puts the cut's near edge that far from where the target branch leaves the rest of
+    the tree (needs a target), e.g. a CCA cut off right at the trunk, next to the subclavian: the hard
+    case where a loose piece can be joined to the wrong neighbour. Returns (new mask, Fault).
     """
     new, region, center, delta, radius = _place_cut(
-        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target, near_previous_mm
+        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target, near_previous_mm,
+        at_origin_mm
     )
-    fault = Fault("gap", center, float(length_mm), int(region.sum()), delta, True,
-                  {"vessel_radius_mm": round(radius, 2)})
+    details = {"vessel_radius_mm": round(radius, 2)}
+    if at_origin_mm is not None:
+        # distance from the cut's center to the vessel it leaves (its near edge is length_mm / 2 closer)
+        details.update(at_origin=True, origin_distance_mm=round(_distance_to_rest(mask, target, spacing,
+                                                                                  center), 1))
+    fault = Fault("gap", center, float(length_mm), int(region.sum()), delta, True, details)
     return new, fault
 
 
@@ -87,7 +97,7 @@ def add_occlusion(mask, image, spacing, length_mm, rng, dim_hu=40.0, noise_hu=10
 
 
 def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target=None,
-               near_previous_mm=None):
+               near_previous_mm=None, at_origin_mm=None):
     """Pick a spot on a plain segment (away from tips, branches and earlier faults) and cut there.
 
     The cut is a short cylinder across the vessel, `length_mm` long along the local centerline
@@ -101,8 +111,16 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
         raise ValueError(f"length_mm={length_mm} is shorter than one voxel ({max(spacing)} mm)")
     graph = analyze(mask)
     pts = np.argwhere(graph.skeleton)
-    nodes = np.concatenate([graph.endpoints, graph.branch_points])
-    ok = _far_from(pts, nodes, spacing, length_mm / 2 + 5.0)
+    if at_origin_mm is None:
+        nodes = np.concatenate([graph.endpoints, graph.branch_points])
+        ok = _far_from(pts, nodes, spacing, length_mm / 2 + 5.0)
+    else:  # right next to where the target branch leaves the tree (branch points there are expected)
+        if target is None:
+            raise ValueError("at_origin_mm needs a target (the branch whose origin is cut)")
+        lo, hi = at_origin_mm
+        d = _distance_to_rest(mask, target, spacing, pts)
+        ok = (d >= lo + length_mm / 2) & (d <= hi + length_mm / 2)
+        ok &= _far_from(pts, graph.endpoints, spacing, length_mm / 2 + 5.0)
     if near_previous_mm is not None and len(avoid):
         lo, hi = near_previous_mm
         d = np.linalg.norm((pts - np.asarray(avoid[-1])) * np.asarray(spacing, float), axis=1)
@@ -221,6 +239,92 @@ def remove_branch(mask, spacing, rng, min_length_mm=10.0, avoid=(), min_separati
     raise ValueError("every candidate branch removal would split the rest of the tree")
 
 
+def truncate_branch(mask, spacing, rng, length_mm, min_keep_mm=10.0, avoid=(), min_separation_mm=15.0,
+                    target=None, min_target_fraction=0.8):
+    """Remove the last `length_mm` of a terminal branch, measured along its centerline from the tip.
+
+    Like a model that follows a branch and stops early where it gets thin (an ECA or ICA that ends
+    too soon). At least `min_keep_mm` of the branch stays. Returns (new mask, Fault); the Fault's
+    center is the middle of the removed stretch, and its details give the old tip and the new end.
+    """
+    mask = np.asarray(mask) > 0
+    target = _check_target(target, mask)
+    graph = analyze(mask)
+    sp = np.asarray(spacing, float)
+    choices = []
+    for seg in graph.terminal_segments():
+        pts = graph.segment_points(seg)
+        tips = [p for p in graph.endpoints if graph.segments[tuple(p)] == seg]
+        if not tips or _in_target(pts, target).mean() < min_target_fraction:
+            continue
+        along = _along_from(pts, tips[0], sp)
+        if along.max() >= length_mm + min_keep_mm and _far_from(pts, avoid, spacing, min_separation_mm).all():
+            choices.append((seg, pts, tips[0], along))
+    if not choices:
+        raise ValueError(f"no terminal branch long enough to lose {length_mm} mm and keep {min_keep_mm} mm")
+
+    box = ndimage.find_objects(mask.astype(np.uint8))[0]
+    _, nearest = ndimage.distance_transform_edt(~graph.skeleton[box], sampling=spacing, return_indices=True)
+    lo = np.array([s.start for s in box])
+    near_pts = np.stack([n for n in nearest], axis=-1) + lo  # nearest centerline voxel, full coordinates
+    before = count_pieces(mask)
+    for k in rng.permutation(len(choices)):
+        seg, pts, tip, along = choices[k]
+        cut = np.zeros(mask.shape, bool)
+        cut[tuple(pts[along <= length_mm].T)] = True
+        region = np.zeros(mask.shape, bool)
+        region[box] = mask[box] & cut[tuple(np.moveaxis(near_pts, -1, 0))]
+        if target is not None:
+            region &= target
+        new = mask & ~region
+        if not region.any() or count_pieces(new) != before:
+            continue  # the rest of the branch must stay attached
+        removed = pts[along <= length_mm]
+        mid = removed[np.argmin(np.abs(along[along <= length_mm] - length_mm / 2))]
+        end = pts[along > length_mm][np.argmin(along[along > length_mm])]
+        start = pts[np.argmax(along)]
+        fault = Fault("truncated_branch", tuple(int(v) for v in mid), float(length_mm), int(region.sum()), 0,
+                      True, {"tip_vox": [int(v) for v in tip], "new_end_vox": [int(v) for v in end],
+                             "ends_vox": [[int(v) for v in tip], [int(v) for v in end]],
+                             "radius_at_new_end_mm": round(local_radius_mm(mask, spacing, end), 2),
+                             "radius_at_branch_start_mm": round(local_radius_mm(mask, spacing, start), 2)})
+        return new, fault
+    raise ValueError("every candidate truncation would split the rest of the tree")
+
+
+def _along_from(pts, start, sp):
+    """Distance (mm) from `start` along a chain of 26-connected centerline voxels, for each point."""
+    index = {tuple(p): i for i, p in enumerate(pts)}
+    dist = np.full(len(pts), np.inf)
+    first = index.get(tuple(start))
+    if first is None:
+        first = int(np.argmin(np.linalg.norm((pts - start) * sp, axis=1)))
+    dist[first] = 0.0
+    frontier = [first]
+    steps = [np.array(o) for o in np.ndindex(3, 3, 3) if o != (1, 1, 1)]
+    while frontier:  # the segment is a chain, so a breadth-first walk gives the path length
+        nxt = []
+        for i in frontier:
+            for o in steps:
+                j = index.get(tuple(pts[i] + o - 1))
+                if j is not None and dist[j] == np.inf:
+                    dist[j] = dist[i] + float(np.linalg.norm((o - 1) * sp))
+                    nxt.append(j)
+        frontier = nxt
+    dist[np.isinf(dist)] = dist[~np.isinf(dist)].max()
+    return dist
+
+
+def _distance_to_rest(mask, target, spacing, points):
+    """Distance (mm) from each point (or one point) to the nearest mask voxel outside the target."""
+    rest = mask & ~target
+    if not rest.any():
+        raise ValueError("the target is the whole mask: there is no origin to cut at")
+    d = ndimage.distance_transform_edt(~rest, sampling=spacing)
+    pts = np.asarray(points)
+    return d[tuple(pts.T)] if pts.ndim == 2 else float(d[tuple(pts)])
+
+
 # --- stray piece -------------------------------------------------------------------------------
 
 
@@ -272,6 +376,20 @@ def swap_sides(labels, a, b):
     new = labels.copy()
     new[ia], new[ib] = b, a
     return new, Fault("side_swap", None, 0.0, int(ia.sum() + ib.sum()), 0, True, {"labels": [a, b]})
+
+
+def swap_part(labels, a, b, region):
+    """Relabel only part of one side: label `a` inside `region` becomes `b` (e.g. the upper part of the
+    right carotid labelled left, a mistake a model makes when it mixes up sides partway along a vessel).
+    Returns (new labels, Fault)."""
+    labels = np.asarray(labels)
+    part = (labels == a) & (np.asarray(region) > 0)
+    if not part.any():
+        raise ValueError(f"label {a} has no voxels inside the region")
+    new = labels.copy()
+    new[part] = b
+    center = tuple(int(v) for v in np.round(np.argwhere(part).mean(axis=0)))
+    return new, Fault("side_swap", center, 0.0, int(part.sum()), 0, True, {"labels": [a, b], "partial": True})
 
 
 # --- shared helpers ----------------------------------------------------------------------------

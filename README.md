@@ -33,7 +33,29 @@ human to approve.
 | occlusion | removes a piece and darkens the CT there (a really blocked artery) | flag it, **not** bridge it |
 | missing_branch | removes a whole terminal branch | add it back |
 | stray_piece | adds a small separate blob near the vessel | delete it |
-| side_swap | swaps two labels (right/left) | swap them back |
+| side_swap | swaps two labels (right/left), for a whole vessel or only part of one | swap them back |
+| truncated_branch | removes the last part of a terminal branch, as when a model stops early where the vessel thins | add it back |
+| gap, at origin | a gap right where a branch leaves the trunk or arch, next to the vessel it leaves | bridge it to the right vessel |
+
+The last two (and partial side swaps) copy failures seen in real model outputs. `make_cases.py ... --v2`
+builds a set with them: origin_gap, truncated_short (8–18 mm, under QC's 20 mm missing-stretch rule),
+truncated_long (22–35 mm) and a control per scan. A repair of a missing or cut-short branch only counts
+as right if at least half of the removed vessel is back. For labelled (left/right) masks,
+`conductor.core.sides.check_sides` finds whole and partial side swaps; it isn't in the pipeline yet,
+which still takes one-class masks.
+
+**First v2 set (seed 7, 52 cases, QC v4.3 with the anatomy map, run once):**
+
+| v2 variant (13 each) | QC result |
+|---|---|
+| truncated_long (22–35 mm) | 13/13 found (as a missing stretch, 1.1 mm location error) |
+| truncated_short (8–18 mm) | **2/13 found**: under the 20 mm missing-stretch rule, as expected |
+| origin_gap | 11/13 found; **2 called a possible occlusion** (the safe direction: not bridged, sent to a person) |
+| control | 0/13 with any finding |
+
+One false alarm is a benchmark artefact (a cut that also left a loose voxel, called a stray). The short
+truncations are the next QC problem: a cut-short CCA keeps its piece count, so only the anatomy map
+can show it, and stretches under 20 mm are ignored on purpose (the map may overreach a little).
 
 ```python
 from conductor.benchmark import make_case
