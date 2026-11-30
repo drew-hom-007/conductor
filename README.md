@@ -9,7 +9,8 @@ human to approve.
 
 > Status: early work in progress. Done: core metrics (step 1), the broken-vessel benchmark (step 2),
 > a rule-based QC check scored against it (step 3), the repair tools with an anatomy map, and the agent's
-> tool layer with a scripted agent and a local AI model driving it (step 4).
+> tool layer with a scripted agent and a local AI model driving it (step 4), checked on two fresh hard
+> sets. Where this is going (CT in, centerlines and a CFD-ready mesh out) and the known problems: [DESIGN.md](DESIGN.md).
 
 ## What's here so far
 
@@ -256,6 +257,34 @@ The two wrong "possible occlusion" calls are cautious readings of borderline evi
 0.5x the vessel, and an anatomy path whose darkest stretch was 0.43x (the straight path was bright,
 and the first run used it). Caveat: the prompt and the refusal messages were adjusted on this set, so
 these numbers are optimistic; a fresh hard set is the honest check.
+
+### Fresh hard sets: the honest check
+
+Two new hard sets (seeds 4 and 5, same four variants, 52 cases each, built after the agent work above),
+each run once. Between them, one QC change: a break is compared with the **brighter** side of the vessel,
+so a dim stretch on one side can't make a dark break look bright (QC v4.3; hard set 4 used v4.2).
+Whole set, right outcome per case:
+
+| 52 cases | Hard set 4 (QC v4.2) | Hard set 5 (QC v4.3) |
+|---|---|---|
+| Repair everything | 45 right, **4 occlusions filled** | 45 right, **3 filled** |
+| Repair only sure findings | 23 right, 29 to a person | 22 right, 30 to a person |
+| Scripted agent | 42 right, 9 to a person, **1 filled** | 41 right, 11 to a person, **0 filled** |
+| qwen3:8b (retry prompt) | 44 right, 6 to a person, **1 filled** | 42 right, 6 to a person, **0 filled** |
+
+- **The fix closed the leak on hard set 5:** neither agent filled an occlusion. One fresh set is not
+  proof; the next fresh set has to confirm it.
+- **QC still calls borderline occlusions gaps** (3 of 13 on hard set 5, at 0.50–0.59x the vessel's
+  brightness, right at the 0.5 cutoff). They are marked unsure, and both agents sent all three to a person.
+- **qwen3:8b's new failure, "not fully fixed" (4 cases on hard set 5):** it correctly sends the
+  occlusion to a clinician but finishes before bridging the *other* gap, even when that gap was clearly
+  bright along the straight line. In one case its summary says the gap was bridged, although the tool had
+  refused the bridge and it never retried. Candidate fixes (to be checked on a new fresh set, since hard set
+  5 is now spent): refuse finishing as "possible occlusion" while a non-occlusion finding is unhandled, and
+  build the case summary from the action log, not from the model's text.
+- qwen3:8b is about as good as the scripted agent (42 vs 41 right), sends fewer cases to a person (6 vs 11),
+  and is about 10x slower. Runs can now be resumed after an interruption (`run_agent.py ... --resume`), and
+  `score_run.py` scores incomplete runs and says which cases are missing.
 
 ### Repairs (step 4, tools only, no AI yet)
 

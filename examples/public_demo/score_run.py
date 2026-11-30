@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from conductor.benchmark.case import AnswerKey
-from conductor.benchmark.score import repair_metrics, score_case, summarize
+from conductor.benchmark.score import OUTCOMES, repair_metrics, repair_outcome, score_case, summarize
 from conductor.core.qc import QCReport
 from conductor.io import load_nifti
 
@@ -66,16 +66,26 @@ def main(bench: Path, run: str) -> None:
 def score_repairs(bench: Path, repaired_dir: Path, manifest: dict) -> None:
     """Repair quality per case and in total (written to <repaired dir>/repair_scores.csv)."""
     rows = []
+    missing = [c for c in sorted(manifest)
+               if not ((repaired_dir / f"{c}.nii.gz").exists() and (repaired_dir / f"{c}.json").exists())]
+    if len(missing) == len(manifest):
+        print(f"\n{repaired_dir.name}: no repaired cases, skipped")
+        return
     for case_id in sorted(manifest):
+        if case_id in missing:  # an interrupted run: score what is there, and say what isn't
+            continue
         key = AnswerKey.from_json((bench / "keys" / f"{case_id}.json").read_text())
         reference = load_nifti(bench / "keys" / "references" / f"{manifest[case_id]['subject']}.nii.gz").data
         broken = load_nifti(bench / "cases" / case_id / "mask.nii.gz").data
         repaired = load_nifti(repaired_dir / f"{case_id}.nii.gz").data
         actions = json.loads((repaired_dir / f"{case_id}.json").read_text())["actions"]
-        rows.append({"case_id": case_id, "variant": manifest[case_id]["variant"],
-                     **repair_metrics(repaired, broken, reference, key),
-                     "queued_for_review": any("queued" in a["done"] and "occlusion" not in a["done"] for a in actions),
-                     "sent_to_clinician": any("occlusion" in a["done"] for a in actions)})
+        m = repair_metrics(repaired, broken, reference, key)
+        to_person = any("queued" in a["done"] and "occlusion" not in a["done"] for a in actions)
+        to_clinician = any("occlusion" in a["done"] for a in actions)
+        has_occlusion = any(f.kind == "occlusion" for f in key.faults)
+        rows.append({"case_id": case_id, "variant": manifest[case_id]["variant"], **m,
+                     "queued_for_review": to_person, "sent_to_clinician": to_clinician,
+                     "outcome": repair_outcome(m, has_occlusion, to_person, to_clinician)})
     with open(repaired_dir / "repair_scores.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -95,6 +105,10 @@ def score_repairs(bench: Path, repaired_dir: Path, manifest: dict) -> None:
           f"occlusions filled: {sum(r['filled_occlusion_mm3'] > 0 for r in rows)}   "
           f"cases to a person (unsure): {sum(r['queued_for_review'] for r in rows)}   "
           f"to a clinician (possible occlusion): {sum(r['sent_to_clinician'] for r in rows)}")
+    counts = {o: sum(r["outcome"] == o for r in rows) for o in OUTCOMES}
+    print("outcomes: " + "   ".join(f"{o}: {n}" for o, n in counts.items() if n or o == "right"))
+    if missing:
+        print(f"INCOMPLETE: {len(rows)} of {len(manifest)} cases scored; missing {', '.join(missing)}")
 
 
 if __name__ == "__main__":

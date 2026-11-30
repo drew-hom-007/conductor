@@ -1,0 +1,153 @@
+# conductor: system design (v0.2 draft, Nov 2026)
+
+## Goal
+
+> A local agent system that takes an imperfect CT of the aortic arch and carotids and automatically returns
+> correct centerlines and a CFD-ready mesh, or a clear reason it can't, with every result checked and every
+> filled-in part labelled.
+
+| | Decision |
+|---|---|
+| Input | A CT only. The system segments it itself |
+| Output | (1) Centerline tree with radii; each stretch tagged *measured* / *bridged* / *stopped at a possible occlusion*. (2) CFD-ready surface + volume mesh. Plus measurements, or a refusal with reasons |
+| Anatomy | Aortic arch, supra-aortic branches, both carotids to the skull base |
+| Automation | Fully automatic. Unsure cases go to an agent loop; what can't be settled is refused, not guessed |
+| Models | Local only (Ollama). No paid or cloud LLM APIs; no case data leaves the machine |
+| Data | Public datasets only |
+
+**Non-goals (for now):** solid organs; clinical use (research use only); a VLM in the core; a risk score
+(measurements only); intravascular OCT/IVUS (a later, separate module).
+
+## Design rules
+
+1. **Scripts measure, the model decides.** Every number comes from tested code. The model reads numbers and picks the next tool.
+2. **Safety rules live in code, not in the prompt.** The model can't widen them.
+3. **Nothing goes out unchecked.** Every edit is re-checked; only the last draft that passed a check leaves a stage.
+4. **Never call something missing that's in the CT; never invent something that isn't.** Filled-in geometry is always tagged.
+5. **Knows when not to answer.** No measurement on a broken or unverified vessel; a structured refusal instead.
+6. **One agent, narrow tools.** Add agents only if the benchmark shows it helps (small models fail on open-ended tasks).
+7. **No arbitrary code execution** by the model. Typed, bounded tools only.
+8. **Everything is logged** (one line per tool call per case, with model and tool versions).
+9. **Scored against answer keys**, with fresh held-out sets for every claim.
+
+## Architecture
+
+```
+            ┌──────────── PIPELINE RUNNER (plain code, fixed order) ────────────┐
+ CT ──► 1 Scan check ─► 2 Segment ─► 3 QC ─► 4 Repair ─► 6 Centerline ─► 7 Mesh ─► 8 Measure/Report
+            │ gate        │ gate     │        │ verify     │ gate          │ gate     │
+            └─────────────┴──────────┴── a gate fails or a finding is unsure ─────────┘
+                                         ▼
+                        5 REPAIR AGENT (one local LLM, bounded tools, JSON-only)
+                                         ▼
+                        CRITIC = QC + gate code (re-checks every move)
+                                         ▼
+                        pass → continue      fail → retry / refuse with a reason
+```
+
+| Stage | Does | Gate (pass to continue) | Status |
+|---|---|---|---|
+| 1 Scan check | Contrast in the lumen, slice thickness, coverage (arch to skull base?), phase | go / partial / refuse, with reasons | New |
+| 2 Segment | Ensemble of independent segmenters (e.g. TotalSegmentator + an nnU-Net trained on public data); disagreement map | Expected arteries covered; disagreement located | New |
+| 3 QC | Typed findings with doubts: gap vs possible occlusion (from the CT), stray, missing branch, (side swap) | – | **Exists** (CCAs) |
+| 4 Repair + verify | Bridge, delete, add from anatomy; never fill an occlusion; re-check | Draft passes QC | **Exists** |
+| 5 Agent | Handles unsure findings and failed gates through `CaseSession` | Critic accepts | **Exists** (qwen3:8b) |
+| 6 Centerline tree | Centerlines + radii, tagged per stretch | One tree, expected branches, plausible radii | New |
+| 7 Mesh | Smooth surface, flow extensions, volume mesh | Watertight, manifold, narrowest point vs element size, outlets | New |
+| 8 Measure / report | Diameters, stenosis grade with uncertainty, calcium, flow markers; provenance; refusals | Measured only on gated vessels | New |
+
+### Tools
+
+- Typed inputs (JSON schema), outputs returned as data, errors returned as data (`{"error": ..., "next": ...}`) so the agent can recover.
+- **Numbers first, with built-in warnings** (pieces, area jumps, dark stretches), so a small model can decide from text.
+- Can be served over MCP later; the safety rules stay in the server.
+
+### Agent and critic
+
+- One local LLM (qwen3, 8B or larger) via Ollama, structured (JSON-schema) outputs, temperature 0.
+- Called only when a finding is unsure or a gate fails. Bounded call budget.
+- The **critic** is code: QC + gates re-check every edit. The agent's own summary is never trusted for what happened; the session's action log is.
+
+## Trust and uncertainty
+
+- **Gates calibrated with conformal prediction** on cases with answer keys, so refusals come with a stated error rate.
+  (Caveat: guarantees hold only if calibration cases resemble real ones, so real failures must be in the calibration set.)
+- **Geometry uncertainty:** several plausible surfaces per case → spread of the outputs (cheap reduced-order models for pressure; full CFD only where needed).
+- **Provenance:** every part of the output says where it came from.
+
+## Self-improvement (gated)
+
+| Level | What changes | Allowed |
+|---|---|---|
+| 1 Memory | Case notes: failure → what worked | Yes |
+| 2 Playbook | Text lessons learned from logged runs; edit and delete, not only add | Yes |
+| 3 Weights | LoRA trained on runs the answer keys confirm; later RL with the keys as reward | Yes |
+| 4 Own code | The agent editing its tools or harness | **No** |
+
+**Fixed, outside the agent's reach:** safety rules, gates, scorer, answer keys, held-out sets.
+**Gate for every new version:** better on a held-out set, no regression on older sets, zero dangerous calls.
+
+## Evaluation
+
+- Typed broken-vessel benchmarks with answer keys; tuned on dev sets, claimed only on fresh sets.
+- Report together: right outcome, dangerous calls (filled occlusions, wrong additions), cases sent to a person,
+  centerline error, tool errors, time and tokens per case, and the no-LLM rules baseline.
+
+## Current status (Nov 2026)
+
+Stages 3–5 and the benchmark exist for the common carotids (README). Fresh hard sets, 52 cases each:
+
+| | Hard set 4 (before the brighter-side fix) | Hard set 5 (after) |
+|---|---|---|
+| Repair everything (rules) | 45 right, **4 occlusions filled** | 45 right, **3 filled** |
+| Repair only sure findings | 23 right, 29 to a person | 22 right, 30 to a person |
+| Scripted agent | 42 right, 9 to a person, **1 filled** | 41 right, 11 to a person, **0 filled** |
+| qwen3:8b | 44 right, 6 to a person, **1 filled** | 42 right, 6 to a person, **0 filled** |
+
+## Known problems (before Phase 1)
+
+**Results**
+- QC still calls borderline occlusions (0.50–0.59x the vessel's brightness) gaps; the agent rules catch them (sent to a person). The brighter-side fix is checked on one fresh set only.
+- qwen3:8b sometimes finishes as *possible occlusion* while a separate, clearly bright gap is still unbridged, and its summary can claim a repair that the tools refused. Fix candidates: refuse that finish while a non-occlusion finding is unhandled; build the summary from the action log. Must be checked on a new fresh set (hard set 5 is now spent).
+- qwen3:8b is ~10x slower than the scripted agent and only slightly better; it made 25 tool errors on hard set 4.
+
+**Code**
+- Hard-wired for the common carotids; no anatomy config, no ICA/ECA/arch branches; no side-swap check in QC.
+- Benchmark lacks faults seen in real models: a branch cut short at its thin end, a break at the origin next to a neighbouring vessel, bifurcation faults, side swaps of part of a tree.
+- The "long break" doubt measures between centerline ends, which overstates short gaps.
+- Scripts with positional arguments; no single command.
+
+**Data**
+- No single public dataset covers arch + neck + skull base; datasets must be combined and their label rules harmonized; licenses vary (some need a data use agreement, some are non-commercial).
+- The current scans are part of TotalSegmentator's training data (anatomy maps are unrealistically good).
+- No public ground truth for centerlines or meshes beyond a few geometry databases; all faults so far are synthetic.
+- A segmenter trained on public data is needed (GPU time).
+
+**Design risks**
+- CFD boundary conditions aren't in a CT; absolute wall shear stress values depend on assumed inflow/outflow.
+- Conformal guarantees and self-improvement can both fail to transfer from synthetic to real failures.
+- Mesh consumers differ (ANSYS, OpenFOAM, SimVascular): output formats to be decided.
+- Compute: shared GPU; long runs must not depend on a laptop staying awake.
+
+**Licensing**
+- GPL tools (e.g. VaMPy, kimimaro, morphMan) are called as external programs, never copied into this Apache-2.0 code.
+
+## Phases
+
+| Phase | What | Needs first |
+|---|---|---|
+| 0 Clean-up | Commit pending fixes and fresh-set results; resumable runs; scorer handles partial runs; investigate failures; this document | – |
+| 1 Foundations | Anatomy config (arch + carotids); stage/gate framework; numbers-first tool results with warnings; JSON-schema outputs; per-case audit log; one CLI | – |
+| 2 Data + benchmark v2 | Public arch + carotid set; harmonized labels; new fault types; real failures from public model outputs | Data agreements |
+| 3 New stages | Scan check, segmentation ensemble, centerline tree with tags, mesh + readiness gate, measurements | Boundary conditions, mesh formats |
+| 4 Trust | Conformal gates; surface ensembles | Real failures in calibration |
+| 5 Self-improvement | Playbook, then gated LoRA rounds | Fresh held-out sets |
+| Later | OCT/IVUS module; VLM mesh-check experiment; full CFD runs | Paired data; a benchmark result |
+
+## Open decisions
+
+1. Where boundary conditions come from (literature values, scaled by vessel size, measured flow).
+2. Mesh output formats.
+3. What counts as ground truth for centerlines and meshes.
+4. How users run it (command line, 3D Slicer extension).
+5. Compute budget per case.
