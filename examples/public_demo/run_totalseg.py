@@ -1,7 +1,10 @@
 """Run TotalSegmentator on every distinct CT in one or more benchmark sets, to give each case an anatomy map.
 
 Usage (with the TotalSegmentator environment, not the main one):
-    .venv-ts/bin/python examples/public_demo/run_totalseg.py <anatomy dir> <benchmark dir> [<benchmark dir> ...]
+    .venv-ts/bin/python examples/public_demo/run_totalseg.py <anatomy dir> <benchmark dir> [...] [--device gpu]
+
+--device: mps (Apple silicon, the default), gpu (CUDA) or cpu. TOTALSEG_HOME_DIR, if set, points at
+existing model weights (default: <anatomy dir>/../totalseg_home).
 
 Each case gets anatomy from its own CT: cases that share an unchanged scan share one run; a case whose
 CT was changed (an occlusion darkens it) gets its own. Two tasks are run:
@@ -75,6 +78,8 @@ def main(anatomy_dir: Path, benches: list[Path], device: str = "mps") -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
+    device = sys.argv[sys.argv.index("--device") + 1] if "--device" in sys.argv else "mps"
+    paths = [a for a in sys.argv[1:] if not a.startswith("--") and a != device]
+    if len(paths) < 2:
         sys.exit(__doc__)
-    main(Path(sys.argv[1]).resolve(), [Path(p).resolve() for p in sys.argv[2:]])
+    main(Path(paths[0]).resolve(), [Path(p).resolve() for p in paths[1:]], device)
