@@ -54,8 +54,29 @@ which still takes one-class masks.
 | control | 0/13 with any finding |
 
 One false alarm is a benchmark artefact (a cut that also left a loose voxel, called a stray). The short
-truncations are the next QC problem: a cut-short CCA keeps its piece count, so only the anatomy map
-can show it, and stretches under 20 mm are ignored on purpose (the map may overreach a little).
+truncations were the next QC problem: a cut-short CCA keeps its piece count, so only the anatomy map
+can show it, and stretches under 20 mm were ignored on purpose (the map may overreach a little).
+
+**QC v4.4: short cut-off ends.** A missing end stretch of 8–20 mm now counts if it is a real piece of
+artery and the CT shows contrast there: it must fill at least 30% of the artery's own cross-section (a
+map that runs on as a thin sliver doesn't), and the CT along it must be at least 0.7x the vessel's
+brightness (a map that overreaches into soft tissue doesn't). These findings are always unsure, so they
+go to the agent or a person. Longer stretches use the old rule unchanged. Developed on seed 7, then run
+once on a fresh seed-8 set:
+
+| v2, QC with anatomy map | seed 7, v4.3 | seed 7, v4.4 (dev) | **seed 8, v4.4 (fresh)** |
+|---|---|---|---|
+| Cut short by 8–18 mm, found | 2/13 | 12/13 | **13/13** |
+| Cut short by 22–35 mm, found | 13/13 | 13/13 | **13/13** |
+| Gap at the origin, found | 11/13 | 11/13 | **9/13** |
+| Controls with any finding | 0/13 | 0/13 | **0/13** |
+
+The one short cut still missed on seed 7 is one the anatomy map itself doesn't reach past. **Gaps at the
+origin are the remaining weak spot:** on seed 8, 1 was called an occlusion and 3 were found too far from
+the cut (2 of them called an occlusion), all in the safe direction (nothing is bridged that shouldn't
+be), but they leave the carotid cut off from the trunk. The CT sampled right at the origin, where the
+vessel meets the trunk, seems to read dark; that needs a closer look. Re-running hard set 5 with v4.4
+changed none of its 52 QC reports.
 
 ```python
 from conductor.benchmark import make_case

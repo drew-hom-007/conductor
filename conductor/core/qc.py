@@ -58,6 +58,9 @@ CLEAR_SHARE = 0.8  # an anatomy decision on a smaller share than this is not cle
 LONG_BREAK_MM = 15.0  # a straight bridge longer than this may cut a corner of a curving vessel
 SHORT_MISSING_MM = 30.0  # a missing stretch shorter than this may be the anatomy map overreaching
 FEW_SAMPLES = 0.5  # CT sampled on fewer anatomy voxels than this share of a full vessel in the break
+SHORT_MIN_MM = 8.0  # a missing end stretch this long (but under 20 mm) needs more evidence to count:
+SHORT_FILL = 0.3  # ...it must fill at least this share of the artery's own cross-section (not a sliver)
+SHORT_BRIGHT = 0.7  # ...and the CT there must be at least this bright, as a share of the vessel
 
 
 @dataclass
@@ -175,7 +178,8 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
     pieces_full[box] = np.where(np.isin(labels, fragments), labels, 0)
     covered = [n for n in expected_arteries if anatomy is not None and anatomy.structure(n) is not None]
     if covered:
-        findings += _missing_from_anatomy(pieces_full, anatomy, covered, sp)
+        findings += _missing_from_anatomy(pieces_full, anatomy, covered, sp,
+                                          image=None if image is None else np.asarray(image), vessel_hu=vessel_hu)
     elif paired_top_branches and affine is not None:
         f = _missing_paired_branch(np.isin(labels, fragments), sp, affine,
                                    None if image is None else np.asarray(image), lo, max_side_drop_mm)
@@ -300,10 +304,18 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
     return out
 
 
-def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0) -> list[Finding]:
-    """Stretches of expected arteries, at least `min_length_mm` long, that the anatomy map sees but the
-    mask doesn't contain. `pieces`: the vessel fragments, labelled. A stretch that touches two different
-    fragments is the break between them (reported as a gap or occlusion), not a missing branch."""
+def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0, image=None, vessel_hu=None,
+                          short_min_mm=SHORT_MIN_MM) -> list[Finding]:
+    """Stretches of expected arteries that the anatomy map sees but the mask doesn't contain.
+
+    A stretch of at least `min_length_mm` counts on the map's word. A shorter one at the end of the vessel
+    (at least `short_min_mm`, touching at most one fragment) counts only with more evidence, since the map
+    may reach a little past the vessel: it must be a real piece of artery, not a sliver (at least SHORT_FILL
+    of the artery's own cross-section), and the CT must show contrast there (at least SHORT_BRIGHT of the
+    vessel). It is always reported as unsure. This catches a branch cut short at its tip.
+
+    `pieces`: the vessel fragments, labelled. A stretch that touches two different fragments is the break
+    between them (reported as a gap or occlusion), not a missing branch."""
     vessel = pieces > 0
     near_mask = ndimage.binary_dilation(vessel, iterations=2)
     out = []
@@ -311,27 +323,53 @@ def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0) -> lis
         s = anatomy.structure(name)
         covered = float((s & near_mask).sum() / s.sum())
         comps, n = ndimage.label(s & ~near_mask)
+        order = np.argsort(np.bincount(comps.ravel())[1:])[::-1] + 1  # largest first; one per artery
         found = None
-        for c in np.argsort(np.bincount(comps.ravel())[1:])[::-1] + 1:  # largest first; one per artery
+        for c in order:
             stretch = comps == c
-            pts = np.argwhere(stretch) * sp
-            length = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+            length = _extent_mm(stretch, sp)
             if length < min_length_mm:
                 break
             touching = np.unique(pieces[ndimage.binary_dilation(stretch, iterations=3) & vessel])
             if len(touching) < 2:
-                found = stretch, length
+                found = stretch, length, {}
                 break
+        if found is None and image is not None and vessel_hu:
+            found = _short_missing(s, comps, order, pieces, vessel, sp, image, vessel_hu, short_min_mm,
+                                   min_length_mm)
         if found is None:
             continue
-        biggest, length = found
+        biggest, length, extra = found
         center = np.round(ndimage.center_of_mass(biggest)).astype(int)
         doubts = ([f"only {length:.0f} mm missing: the anatomy map may reach further than the vessel"]
                   if length < SHORT_MISSING_MM else [])
         out.append(Finding("missing_branch", _tup(center), round(length, 1), ACTIONS["missing_branch"],
                            {"structure": name, "share_in_mask": round(covered, 2),
-                            "missing_length_mm": round(length, 1), "decided_by": "anatomy"}, doubts))
+                            "missing_length_mm": round(length, 1), "decided_by": "anatomy", **extra}, doubts))
     return out
+
+
+def _short_missing(s, comps, order, pieces, vessel, sp, image, vessel_hu, short_min_mm, max_mm):
+    """The largest short end stretch with enough evidence (see _missing_from_anatomy), or None."""
+    area_per_mm = float(s.sum() * np.prod(sp)) / max(_extent_mm(s, sp), 1e-9)  # the artery's cross-section
+    for c in order:
+        stretch = comps == c
+        length = _extent_mm(stretch, sp)
+        if length >= max_mm or length < short_min_mm:
+            continue
+        touching = set(np.unique(pieces[ndimage.binary_dilation(stretch, iterations=3) & vessel])) - {0}
+        if len(touching) >= 2:
+            continue
+        fill = float(stretch.sum() * np.prod(sp)) / length / area_per_mm
+        bright = float(np.median(image[stretch])) / vessel_hu
+        if fill >= SHORT_FILL and bright >= SHORT_BRIGHT:
+            return stretch, length, {"short_stretch": {"fill": round(fill, 2), "ct_vs_vessel": round(bright, 2)}}
+    return None
+
+
+def _extent_mm(region, sp) -> float:
+    pts = np.argwhere(region) * sp
+    return float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
 
 
 def _missing_paired_branch(vessel, sp, affine, image, lo, max_drop_mm) -> Finding | None:

@@ -100,3 +100,36 @@ def test_part_of_a_vessel_labelled_with_the_other_side_is_found_where_it_is():
     [f] = check_sides(partial, ISO, HEAD_UP_AFFINE)
     assert not f.evidence["whole"] and f.evidence["label_side"] == "left" and "relabel" in f.action
     assert np.linalg.norm(np.asarray(f.location_vox) - np.asarray(fault.center_vox)) < 3
+
+
+# --- QC: short cut-off ends need more evidence ---
+
+
+def _cca_map(ref):
+    return AnatomyMap({"t": ref.astype(np.int16)}, {"t": {1: "common_carotid_artery_left"}})
+
+
+def test_a_short_cut_off_end_is_found_when_it_is_bright_and_full_width():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[80:] = False  # the last ~14 mm cut off; the CT still shows the vessel there
+    report = check_mask(broken, ISO, image=ct_like(ref), anatomy=_cca_map(ref),
+                        expected_arteries=["common_carotid_artery_left"])
+    [f] = report.findings
+    assert f.kind == "missing_branch" and not f.sure and 10 <= f.size_mm < 20
+    assert f.evidence["short_stretch"]["ct_vs_vessel"] >= 0.7
+
+
+def test_a_thin_sliver_or_a_dark_overreach_of_the_map_is_not_a_finding():
+    ref = straight_vessel()
+    sliver = ref.copy()
+    sliver[95:, 20, 20] = True  # the map runs on past the tip as a one-voxel line
+    anatomy = _cca_map(sliver | ref)
+    assert check_mask(ref, ISO, image=ct_like(ref), anatomy=anatomy,
+                      expected_arteries=["common_carotid_artery_left"]).findings == []
+    longer = straight_vessel()
+    cut = longer.copy()
+    cut[80:] = False
+    dark = ct_like(cut)  # the CT is soft tissue where the map says artery: the map overreaches
+    assert check_mask(cut, ISO, image=dark, anatomy=_cca_map(longer),
+                      expected_arteries=["common_carotid_artery_left"]).findings == []
