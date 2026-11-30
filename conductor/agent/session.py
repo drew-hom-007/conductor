@@ -93,7 +93,10 @@ TOOLS = [
          "summary": {"type": "string", "description": "two or three sentences for the person who reviews it"}},
          "required": ["decision", "summary"]}},
 ]
+for _t in TOOLS:  # strict schemas: no extra arguments (checked again in _check_args)
+    _t["input_schema"]["additionalProperties"] = False
 _TOOL_BY_NAME = {t["name"]: t for t in TOOLS}
+MAX_TEXT = 1000  # longest reason / summary accepted, in characters
 
 
 @dataclass
@@ -113,7 +116,7 @@ class SessionResult:
 class CaseSession:
     def __init__(self, mask, spacing, findings: list[Finding], image=None, affine=None,
                  anatomy: AnatomyMap | None = None, qc_options: dict | None = None, max_calls: int = 25,
-                 dark_fraction: float = 0.5, clear_ratio: float = 0.7):
+                 dark_fraction: float = 0.5, clear_ratio: float = 0.7, listener=None):
         self.original = np.asarray(mask) > 0
         self.sp = np.asarray(spacing, float)
         self.findings = list(findings)
@@ -136,6 +139,7 @@ class CaseSession:
         self.looked: set[int] = set()  # findings the agent has looked at
         self.calls = self.errors = self.rollbacks = 0
         self.t0 = time.time()
+        self.listener = listener  # called with every log entry as it happens (e.g. an AuditLog)
         self.vessel_hu = None
         if self.image is not None and self.original.any():
             labels, _ = label_pieces(self.original)
@@ -157,8 +161,11 @@ class CaseSession:
         else:
             result = self._run(name, args)
         self.errors += "error" in result
-        self.log.append({"call": self.calls, "tool": name, "args": args, "t_s": round(time.time() - self.t0, 2),
-                         "result": _short(result)})
+        entry = {"call": self.calls, "tool": name, "args": args, "t_s": round(time.time() - self.t0, 2),
+                 "result": _short(result)}
+        self.log.append(entry)
+        if self.listener is not None:
+            self.listener(entry)
         return result
 
     def _run(self, name, args):
@@ -172,6 +179,15 @@ class CaseSession:
             return {"error": f"no finding {args['finding']}; there are {len(self.findings)} (0..{len(self.findings) - 1})"}
         return getattr(self, "_" + name)(**args)
 
+    def facts(self) -> str:
+        """What actually happened, built from the action log (the model's own summary is not trusted for this)."""
+        done = [a["done"] for a in self.actions]
+        lost = [p["done"] for p in self.pending]
+        parts = ["; ".join(done) if done else "no edits kept"]
+        if lost:
+            parts.append("edits not kept (never passed a check): " + "; ".join(lost))
+        return ". ".join(parts) + "."
+
     def result(self) -> SessionResult:
         if self.decision is None:  # ran out of turns without finishing
             self.decision, self.summary = "needs_person", "The agent did not finish; left for a person."
@@ -182,7 +198,12 @@ class CaseSession:
     # --- looking ----------------------------------------------------------------------------------
 
     def _list_findings(self):
-        return {"findings": [{"index": i, "kind": f.kind, "location_vox": f.location_vox, "size_mm": f.size_mm,
+        warnings = [f"finding {i} ({f.kind}) is unsure: look at it before editing" for i, f in
+                    enumerate(self.findings) if f.doubts and f.kind != "occlusion"]
+        warnings += [f"finding {i} is a possible occlusion: it is never filled" for i, f in
+                     enumerate(self.findings) if f.kind == "occlusion"]
+        return {"warnings": warnings,
+                "findings": [{"index": i, "kind": f.kind, "location_vox": f.location_vox, "size_mm": f.size_mm,
                               "action": f.action, "doubts": f.doubts, "evidence": _brief(f.evidence)}
                              for i, f in enumerate(self.findings)]}
 
@@ -200,6 +221,8 @@ class CaseSession:
         out["anatomy_artery_voxels"] = None if art is None else int(len(art))
         out["anatomy_path"] = None if art is None or not len(art) else _binned_ratios(art, a, b, self.sp,
                                                                                      self.image, ref)
+        out["warnings"] = [w for name in ("straight_line", "anatomy_path")
+                           if (w := self._path_warning(name, out[name]))]
         self.looked.add(finding)
         return out
 
@@ -303,7 +326,10 @@ class CaseSession:
             self.checkpoint = self.draft.copy()
             self.actions += self.pending
             self.pending = []
-        return {"pieces": report.n_pieces,
+        warnings = ([f"{report.n_pieces} pieces: the vessel tree is still broken"] if report.n_pieces > 1 else [])
+        warnings += [f"still to handle: {f.kind} at {f.location_vox}" for f in report.findings if f.kind != "occlusion"]
+        warnings += [f"new problem made by the draft: {f.kind} at {f.location_vox}" for f in new]
+        return {"warnings": warnings, "pieces": report.n_pieces,
                 "still_found": [{"kind": f.kind, "location_vox": f.location_vox, "doubts": f.doubts}
                                 for f in report.findings],
                 "new_problems": [f"{f.kind} at {f.location_vox}" for f in new],
@@ -334,7 +360,10 @@ class CaseSession:
         self.decision, self.summary = decision, summary
         if decision != "repaired":
             self.actions.append({"finding": None, "done": f"queued for review: {decision}"})
-        return {"ok": True, "decision": decision}
+        untouched = [f"finding {i} ({f.kind}) was left as it was" for i, f in enumerate(self.findings)
+                     if f.kind != "occlusion"
+                     and not any(a.get("location_vox") == f.location_vox for a in self.actions)]
+        return {"ok": True, "decision": decision, "warnings": untouched if decision != "repaired" else []}
 
     # --- helpers ----------------------------------------------------------------------------------
 
@@ -355,6 +384,18 @@ class CaseSession:
                     f"{profile['median']}x, darkest {profile['darkest']}x; needs at least {self.clear_ratio}x "
                     f"and no stretch below {self.dark_fraction}x). Leave it for a person or a clinician.")
         return None
+
+    def _path_warning(self, name, profile) -> str | None:
+        """One plain sentence about a CT profile along a path (numbers first, for a small model)."""
+        if profile is None:
+            return None
+        path = "straight line" if name == "straight_line" else "anatomy path"
+        m, d = profile["median"], profile["darkest"]
+        if d < self.dark_fraction:
+            return f"{path}: a 2 mm stretch is dark ({d}x, below {self.dark_fraction}x): possibly blocked here"
+        if m >= self.clear_ratio:
+            return f"{path}: clearly bright (median {m}x, darkest {d}x): qualifies for draft_bridge"
+        return f"{path}: in between (median {m}x, needs {self.clear_ratio}x): not clearly bright"
 
     def _artery_in_break(self, a, b):
         """Anatomy-map artery voxels outside the draft, between the two ends of the break; None without a map.
@@ -439,4 +480,6 @@ def _check_args(schema: dict, args: dict) -> str | None:
             return f"argument {k!r} must be a {p['type']}"
         if "enum" in p and v not in p["enum"]:
             return f"argument {k!r} must be one of {p['enum']}"
+        if p["type"] == "string" and len(v) > MAX_TEXT:
+            return f"argument {k!r} is too long ({len(v)} characters; at most {MAX_TEXT})"
     return None

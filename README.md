@@ -61,10 +61,11 @@ internal/external carotid labels, so bifurcation faults aren't covered yet.
 3. `examples/public_demo/run_totalseg.py` (optional, in a separate environment with TotalSegmentator)
    runs the `total` and `headneck_bones_vessels` tasks once per distinct CT and links the label maps
    into each case as `anatomy/` (~4–5 min per CT on an Apple-silicon laptop; 39 CTs).
-4. `examples/public_demo/run_qc.py <bench> <run> [--anatomy]` runs QC on `cases/` only (it never opens
-   the keys); `run_repair.py <bench> <run> [--sure-only]` repairs every case from those findings and
+4. `conductor qc <bench> <run> [--anatomy]` runs QC on `cases/` only (it never opens
+   the keys); `conductor repair <bench> <run> [--sure-only]` repairs every case from those findings and
    re-checks it (`--sure-only`: repair only findings without doubts, queue the rest for review);
-   `score_run.py <bench> <run>` scores the findings and, if repairs exist, the repairs.
+   `conductor score <bench> <run>` scores the findings and, if repairs exist, the repairs.
+   (The old `examples/public_demo/run_*.py` / `score_run.py` scripts still work and call the same code.)
 
 A **hard set** (`make_cases.py ... 3 --hard`, seed 3) holds the cases the rules find hard to call:
 a long gap (12–20 mm) with a stray only 1.5–3 mm from the vessel wall, an occlusion darkened to only
@@ -188,7 +189,7 @@ tool-using models take, so connecting a model is the next step.
 findings, and an unsure gap is bridged only if the CT along it is clearly bright (median at least 0.7x
 the vessel, no 2 mm stretch below 0.5), along the anatomy artery when there is one; anything else
 unsure goes to a person. It tests the tool layer without a model and is a second baseline.
-`run_agent.py` sends only cases with an unsure finding to the agent.
+`conductor agent` (formerly `run_agent.py`) sends only cases with an unsure finding to the agent.
 
 | Hard set (52 cases) | Repair everything | Repair only sure | **Scripted agent** |
 |---|---|---|---|
@@ -212,7 +213,7 @@ leaves the machine. The same code talks to Claude with an API key instead.
 
 ```bash
 ollama pull qwen3:8b   # 5.2 GB, Apache 2.0
-.venv/bin/python examples/public_demo/run_agent.py data/benchmark_hard qc_v42 --model qwen3:8b
+.venv/bin/conductor agent data/benchmark_hard qc_v42 --model qwen3:8b
 ```
 
 First try (3 cases): the model bridged a half-dark occlusion (0.59x the vessel) without looking at the
@@ -326,10 +327,39 @@ v4 adds the anatomy map and ignores vessel ends where the scan's field of view c
 ## Install (development)
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+python3 -m venv .venv            # Python 3.11 or newer
+.venv/bin/pip install -e ".[dev,agent]"
 .venv/bin/pytest
 ```
+
+### One command
+
+```bash
+conductor profiles                                   # built-in anatomy profiles (carotid_cca, arch_carotids)
+conductor qc     <bench> <run> [--anatomy] [--profile carotid_cca]
+conductor repair <bench> <run> [--sure-only]
+conductor agent  <bench> <run> [--agent scripted | --model qwen3:8b] [--limit N] [--resume]
+conductor score  <bench> <run>
+conductor case   <case dir> <out dir> [--anatomy] [--agent scripted | --model qwen3:8b]
+```
+
+`conductor case` runs the whole pipeline on one case folder (`mask.nii.gz`, `ct.nii.gz`, optional
+`anatomy/`) and writes `repaired.nii.gz`, `record.json` (pass or refuse, with reasons) and `audit.jsonl`.
+
+### How it is built (v0.1)
+
+- **Profiles** (`conductor/profiles/*.toml`): the vessel tree, the arteries the mask must contain, where
+  benchmark faults go, and every threshold. `carotid_cca` reproduces all results above; `arch_carotids` is
+  the target scope (no benchmark yet).
+- **Pipeline** (`conductor/pipeline.py`): stages in a fixed order, each ending in a gate that passes or
+  refuses with reasons. Today: QC, then repair (standard repairs for sure findings, the agent for unsure
+  ones). Scan check, segmentation, centerlines, mesh and measurement plug in the same way (DESIGN.md).
+- **Tool results lead with plain warnings** ("straight line: clearly bright... qualifies for
+  draft_bridge", "still to handle: gap at ...", "finding 0 (gap) was left as it was"), so a small local
+  model can decide from text. Tool schemas are strict (no extra arguments, capped text).
+- **Audit log**: one JSON line per event and per tool call, written as it happens, starting with the code
+  version (git commit), profile and agent. The case record also keeps `facts`, built from the action log,
+  next to the model's own summary, which is not trusted for what happened.
 
 ## Data policy
 

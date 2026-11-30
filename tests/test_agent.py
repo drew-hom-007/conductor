@@ -334,3 +334,46 @@ def test_a_dim_stretch_on_one_side_cannot_make_a_dark_break_look_bright():
     for path in ("anatomy", "straight"):
         assert "error" in s.call("draft_bridge", {"finding": 0, "path": path, "reason": "looks bright"})
     assert np.array_equal(s.draft, broken)
+
+
+# --- numbers first: plain warnings in tool results ---
+
+
+def test_looks_and_checks_lead_with_plain_warnings():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[40:60] = False  # long and bright
+    s = session_for(broken, ct_like(ref), anatomy=artery_map(ref))
+    assert s.call("list_findings")["warnings"] == ["finding 0 (gap) is unsure: look at it before editing"]
+    look = s.call("look_at_break", {"finding": 0})
+    assert any("clearly bright" in w and "qualifies for draft_bridge" in w for w in look["warnings"])
+    check = s.call("check_draft")
+    assert "2 pieces: the vessel tree is still broken" in check["warnings"]
+    assert any(w.startswith("still to handle: gap") for w in check["warnings"])
+
+
+def test_a_dark_stretch_is_named_in_the_look():
+    ref = straight_vessel()
+    broken, ct, _ = add_occlusion(ref, ct_like(ref), ISO, 6.0, np.random.default_rng(0), dim_fraction=0.3)
+    s = session_for(broken, ct, anatomy=artery_map(ref))
+    look = s.call("look_at_break", {"finding": 0})
+    assert any("possibly blocked here" in w for w in look["warnings"])
+
+
+def test_finishing_without_touching_a_finding_says_so_and_the_facts_come_from_the_log():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[40:60] = False
+    s = session_for(broken, ct_like(ref), anatomy=artery_map(ref))
+    s.call("check_draft")
+    done = s.call("finish", {"decision": "possible_occlusion", "summary": "The gap was bridged."})  # it wasn't
+    assert done["ok"] and done["warnings"] == ["finding 0 (gap) was left as it was"]
+    assert s.facts() == "queued for review: possible_occlusion."  # no bridge in the facts
+
+
+def test_tool_schemas_are_strict_and_long_text_is_refused():
+    assert all(t["input_schema"]["additionalProperties"] is False for t in TOOLS)
+    ref = straight_vessel()
+    s = session_for(ref, ct_like(ref))
+    assert "too long" in s.call("finish", {"decision": "repaired", "summary": "x" * 1001})["error"]
+    assert "unknown argument" in s.call("check_draft", {"verbose": True})["error"]
