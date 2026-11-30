@@ -10,7 +10,8 @@ Three passes, each based on numbers the agent (or a person) can check:
    over centerline tips, preferring tips that point at each other). Tips are used, not the closest
    surfaces, because a cut-off fragment often runs right next to another vessel: the closest surface
    would point into that neighbour instead of across the break. The CT is sampled along each
-   tip-to-tip line and compared with the vessel next to it: bright = a gap the model missed
+   tip-to-tip line and compared with the vessel next to it (the brighter of the two sides, so a dim
+   stretch on one side can't make a dark break look bright): bright = a gap the model missed
    (bridge it); dark = the vessel may really be blocked
    (an occlusion: don't bridge, ask a clinician).
 3. Missing branch. With an anatomy map (e.g. TotalSegmentator) and a list of expected arteries:
@@ -261,8 +262,12 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
                 in_gap = pts[near]
             evidence["anatomy_artery_voxels_in_gap"] = 0 if in_gap is None else int(len(in_gap))
         if img is not None:
-            both = (labels == fragments[a]) | (labels == fragments[b])
-            ref = _ball_median(img, both, [ea, eb], sp, local_mm)
+            # Compare with the brighter side: a dim stretch of vessel on one side (a thin or poorly filled
+            # segment) must not make a dark break look bright by pulling the reference down.
+            sides = [_ball_median(img, labels == fragments[i], [e], sp, local_mm) for i, e in ((a, ea), (b, eb))]
+            sides = [v for v in sides if v is not None]
+            ref = max(sides) if sides else None
+            evidence["vessel_hu_each_side"] = [round(v, 1) for v in sides]
             if in_gap is not None and len(in_gap) >= 3:
                 hu = float(np.median(img[tuple(in_gap.T)]))  # follows the vessel, even if it curves
                 evidence["gap_hu_sampled"] = "anatomy artery in the gap"

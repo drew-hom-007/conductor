@@ -79,3 +79,16 @@ def test_summary_counts_controls_and_dangerous_bridges():
     assert summary["false_alarms"] == 1
     assert summary["broken_cases_flagged"] == "2/2"
     assert summary["controls_with_any_finding"] == "1/2"
+
+
+def test_repair_outcome_judges_each_case_against_the_right_answer():
+    from conductor.benchmark.score import repair_outcome
+
+    ok = {"filled_occlusion_mm3": 0, "pieces_after": 1, "pieces_target": 1, "wrong_additions_mm3": 5}
+    assert repair_outcome(ok, False, False, False) == "right"
+    assert repair_outcome(ok, True, False, True) == "right"  # occlusion flagged, everything else fixed
+    assert repair_outcome(ok, False, False, True) == "gap sent to a clinician"
+    assert repair_outcome(ok, True, False, False) == "occlusion not flagged"
+    assert repair_outcome(ok, False, True, False) == "left for a person"
+    assert repair_outcome({**ok, "wrong_additions_mm3": 80}, False, False, False) == "not fully fixed"
+    assert repair_outcome({**ok, "filled_occlusion_mm3": 30}, True, False, False) == "dangerous: occlusion filled"
