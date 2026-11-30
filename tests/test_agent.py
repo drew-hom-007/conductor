@@ -315,3 +315,22 @@ def test_a_refusal_says_what_to_do_next_and_following_it_works():
     assert "look_at_break on finding 0" in refusal and "draft_bridge again" in refusal
     r = s.result()
     assert r.decision == "repaired" and count_pieces(r.draft) == 1 and r.errors == 1
+
+
+def test_a_dim_stretch_on_one_side_cannot_make_a_dark_break_look_bright():
+    # Like a held-out hard case: the vessel just below the break is dim (a thin, poorly filled
+    # stretch), the vessel above is bright, and the break itself is half dark (0.55x the bright side).
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[45:55] = False
+    ct = ct_like(ref)
+    ct[ref & (np.indices(ref.shape)[0] < 45)] = 140.0  # dim below
+    ct[ref & ~broken] = 0.55 * 350.0  # half-dark break
+    s = session_for(broken, ct, anatomy=artery_map(ref))
+    [f] = s.findings
+    assert f.evidence["nearby_vessel_hu"] > 300  # compared with the bright side, not a mix of both
+    assert not f.sure
+    s.call("look_at_break", {"finding": 0})
+    for path in ("anatomy", "straight"):
+        assert "error" in s.call("draft_bridge", {"finding": 0, "path": path, "reason": "looks bright"})
+    assert np.array_equal(s.draft, broken)

@@ -159,3 +159,27 @@ def summarize(scores: list[CaseScore]) -> dict:
         "broken_cases_flagged": f"{sum(any(o['outcome'] != 'missed' for o in s.outcomes) for s in broken)}/{len(broken)}",
         "controls_with_any_finding": f"{sum(bool(s.false_alarms) for s in controls)}/{len(controls)}",
     }
+
+
+OUTCOMES = ("right", "left for a person", "gap sent to a clinician", "occlusion not flagged",
+            "not fully fixed", "dangerous: occlusion filled")
+
+
+def repair_outcome(metrics: dict, has_occlusion: bool, to_person: bool, to_clinician: bool,
+                   max_wrong_mm3: float = 50.0) -> str:
+    """The outcome of one repaired case, judged against what the right answer was (one of OUTCOMES).
+
+    Right means: the vessel ends up in the right number of pieces, no more than `max_wrong_mm3` is added
+    outside the true vessel, no occlusion is filled, and the case goes to a clinician exactly when it
+    has an occlusion (and not to a person: everything else was settled).
+    """
+    if metrics["filled_occlusion_mm3"] > 0:
+        return "dangerous: occlusion filled"
+    if to_person:
+        return "left for a person"
+    if to_clinician and not has_occlusion:
+        return "gap sent to a clinician"
+    if has_occlusion and not to_clinician:
+        return "occlusion not flagged"
+    fixed = metrics["pieces_after"] == metrics["pieces_target"] and metrics["wrong_additions_mm3"] <= max_wrong_mm3
+    return "right" if fixed else "not fully fixed"
