@@ -1,0 +1,34 @@
+# The common carotids on the arch tree: the profile every benchmark so far was built and scored with.
+# Structure names are TotalSegmentator's (tasks `total` and `headneck_bones_vessels`).
+
+name = "carotid_cca"
+description = "Aortic arch tree with faults and checks on the two common carotid arteries"
+
+# Labels that together make the reference vessel tree (in this order: the benchmark's label ids).
+tree = [
+    "aorta",
+    "brachiocephalic_trunk",
+    "subclavian_artery_right",
+    "subclavian_artery_left",
+    "common_carotid_artery_right",
+    "common_carotid_artery_left",
+]
+
+# Arteries the mask must contain (missing-branch check, with an anatomy map).
+expected_arteries = ["common_carotid_artery_right", "common_carotid_artery_left"]
+
+# Where the benchmark puts its faults.
+fault_targets = ["common_carotid_artery_right", "common_carotid_artery_left"]
+
+# Without an anatomy map: both sides of the neck should reach about the same height.
+paired_top_branches = true
+
+[qc]
+dark_fraction = 0.5     # "dark" = below this share of the nearby vessel's median CT value
+local_mm = 15.0         # how far around a break the nearby vessel is sampled
+stray_max_mm3 = 300.0   # a separate piece bigger than this is never called a stray
+max_side_drop_mm = 35.0 # pairing rule: one side may stop this much lower than the other
+
+[agent]
+clear_ratio = 0.7       # an unsure gap is bridged only if its path is at least this bright (median)
+max_calls = 25          # tool-call budget per case

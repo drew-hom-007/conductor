@@ -1,0 +1,46 @@
+# Target scope of the CT -> CFD system: arch, its branches, and both carotids up to the skull base.
+# Not yet backed by a benchmark (Phase 2 builds one); the CCA profile is what results so far used.
+# Structure names are TotalSegmentator's (`total` + `headneck_bones_vessels`).
+
+name = "arch_carotids"
+description = "Aortic arch, supra-aortic branches and both carotids (CCA, ICA) to the skull base"
+
+tree = [
+    "aorta",
+    "brachiocephalic_trunk",
+    "subclavian_artery_right",
+    "subclavian_artery_left",
+    "common_carotid_artery_right",
+    "common_carotid_artery_left",
+    "internal_carotid_artery_right",
+    "internal_carotid_artery_left",
+]
+
+expected_arteries = [
+    "brachiocephalic_trunk",
+    "subclavian_artery_right",
+    "subclavian_artery_left",
+    "common_carotid_artery_right",
+    "common_carotid_artery_left",
+    "internal_carotid_artery_right",
+    "internal_carotid_artery_left",
+]
+
+fault_targets = [
+    "common_carotid_artery_right",
+    "common_carotid_artery_left",
+    "internal_carotid_artery_right",
+    "internal_carotid_artery_left",
+]
+
+paired_top_branches = true
+
+[qc]
+dark_fraction = 0.5
+local_mm = 15.0
+stray_max_mm3 = 300.0
+max_side_drop_mm = 35.0
+
+[agent]
+clear_ratio = 0.7
+max_calls = 25

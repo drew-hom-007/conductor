@@ -42,16 +42,11 @@ import numpy as np
 
 from conductor.benchmark import make_case
 from conductor.io import load_nifti, save_nifti
+from conductor.profile import load_profile
 
-TREE = [
-    "aorta",
-    "brachiocephalic_trunk",
-    "subclavian_artery_right",
-    "subclavian_artery_left",
-    "common_carotid_artery_right",
-    "common_carotid_artery_left",
-]
-TARGET = ["common_carotid_artery_right", "common_carotid_artery_left"]
+PROFILE = load_profile("carotid_cca")  # the arch tree and where the faults go (conductor/profiles/)
+TREE = PROFILE.tree
+TARGET = PROFILE.fault_targets
 
 
 def plan_for(variant: str, rng: np.random.Generator) -> list[dict]:

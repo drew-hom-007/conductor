@@ -144,6 +144,14 @@ Stages 3–5 and the benchmark exist for the common carotids (README). Fresh har
 | 5 Self-improvement | Playbook, then gated LoRA rounds | Fresh held-out sets |
 | Later | OCT/IVUS module; VLM mesh-check experiment; full CFD runs | Paired data; a benchmark result |
 
+**Progress.** Phase 0 done (v0.0.1 → main). Phase 1 (v0.1.0): anatomy profiles (`carotid_cca`, `arch_carotids`),
+`conductor/pipeline.py` (stages with pass/refuse gates; QC and repair so far), the batch runs moved into the
+package behind one `conductor` command, warnings in tool results, strict tool schemas, a per-case audit log,
+and case `facts` built from the action log. Re-running hard set 5 through the new code reproduced the QC
+reports, standard repairs and scripted-agent outputs exactly. The tool-result warnings change what a *model*
+reads, so qwen3:8b must be re-scored on a new fresh set (and the "not fully fixed" fix tested there too).
+Still open from Phase 1: an MCP server for the tools (deferred until a second client needs it).
+
 ## Open decisions
 
 1. Where boundary conditions come from (literature values, scaled by vessel size, measured flow).
