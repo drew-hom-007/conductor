@@ -287,6 +287,25 @@ Whole set, right outcome per case:
   and is about 10x slower. Runs can now be resumed after an interruption (`run_agent.py ... --resume`), and
   `score_run.py` scores incomplete runs and says which cases are missing.
 
+### Hard set 6: the qwen fix and the new warnings, on a fresh set
+
+Two agent changes since hard set 5: tool results lead with plain warnings (v0.1), and the agent may only
+finish as "possible occlusion" after a check shows nothing else is left (the "not fully fixed" failure).
+Hard set 6 (seed 6, same four variants, 52 cases) was built afterwards and run once, on the lab GPU
+machine (same TotalSegmentator 2.18.0, same Ollama 0.40.16 and qwen3:8b build as before; QC v4.3):
+
+| 52 cases | Right outcome | To a person | Occlusions filled | Not fully fixed |
+|---|---|---|---|---|
+| Repair everything | 42 | 0 | **5** | 4 |
+| Repair only sure findings | 26 | 26 | 0 | 0 |
+| Scripted agent | 36 | 16 | **0** | 0 |
+| **qwen3:8b** | **45** | **7** | **0** | **0** |
+
+- **The "not fully fixed" failure is gone** (4 cases on hard set 5, 0 here), and qwen3:8b now clearly beats
+  the scripted agent (45 vs 36 right, 7 vs 16 to a person).
+- QC alone misread 5 of 13 half-dark occlusions as gaps on this set; the agents' rules caught all of them.
+- qwen3:8b took about 27 s per case on the GPU machine (~100 s on the laptop), 26 tool errors over 26 cases.
+
 ### Repairs (step 4, tools only, no AI yet)
 
 `run_repair.py` applies each finding: delete strays, bridge gaps (a tube between the two tips, as wide
