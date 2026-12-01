@@ -239,6 +239,7 @@ def test_a_model_cannot_fill_an_occlusion():
     s = session_for(broken, ct, anatomy=artery_map(ref))
     model = FakeModel([[("draft_bridge", {"finding": 0, "path": "anatomy", "reason": "looks fine"})],
                        [("finish", {"decision": "repaired", "summary": "Fixed."})],
+                       [("check_draft", {})],
                        [("finish", {"decision": "possible_occlusion", "summary": "Dark break."})]])
     model_agent(s, model, "fake")
     r = s.result()
@@ -366,9 +367,32 @@ def test_finishing_without_touching_a_finding_says_so_and_the_facts_come_from_th
     broken[40:60] = False
     s = session_for(broken, ct_like(ref), anatomy=artery_map(ref))
     s.call("check_draft")
-    done = s.call("finish", {"decision": "possible_occlusion", "summary": "The gap was bridged."})  # it wasn't
+    done = s.call("finish", {"decision": "needs_person", "summary": "The gap was bridged."})  # it wasn't
     assert done["ok"] and done["warnings"] == ["finding 0 (gap) was left as it was"]
-    assert s.facts() == "queued for review: possible_occlusion."  # no bridge in the facts
+    assert s.facts() == "queued for review: needs_person."  # no bridge in the facts
+
+
+def test_possible_occlusion_needs_a_check_with_only_an_occlusion_left():
+    # The qwen3:8b failure on hard set 5: an occlusion plus a separate bright gap, finished as
+    # "possible occlusion" without bridging the gap.
+    ref = straight_vessel()
+    broken, ct, _ = add_occlusion(ref, ct_like(ref), ISO, 6.0, np.random.default_rng(0))
+    broken[70:74] = False  # plus a short, bright gap higher up
+    s = session_for(broken, ct, anatomy=artery_map(ref))
+    kinds = sorted(f.kind for f in s.findings)
+    assert kinds == ["gap", "occlusion"]
+    assert "check_draft first" in s.call("finish", {"decision": "possible_occlusion", "summary": "x"})["error"]
+    s.call("check_draft")
+    refused = s.call("finish", {"decision": "possible_occlusion", "summary": "x"})["error"]
+    assert "more than an occlusion: gap" in refused and "needs_person" in refused
+    gap = next(i for i, f in enumerate(s.findings) if f.kind == "gap")
+    if s.findings[gap].doubts:
+        s.call("look_at_break", {"finding": gap})
+    assert s.call("draft_bridge", {"finding": gap, "path": "straight", "reason": "bright"}).get("ok")
+    s.call("check_draft")
+    assert s.call("finish", {"decision": "possible_occlusion", "summary": "x"})["ok"]
+    r = s.result()
+    assert r.decision == "possible_occlusion" and count_pieces(r.draft) == 2  # gap bridged, occlusion open
 
 
 def test_tool_schemas_are_strict_and_long_text_is_refused():

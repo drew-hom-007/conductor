@@ -347,6 +347,19 @@ class CaseSession:
     def _finish(self, decision, summary):
         if self.edited_since_check:
             return {"error": "the draft has unchecked edits: run check_draft (or discard_draft) first"}
+        if decision == "possible_occlusion":
+            # "possible occlusion" means: everything else is fixed and checked, only the occlusion is left.
+            if self.last_check is None:
+                return {"error": "run check_draft first: 'possible_occlusion' needs a check that shows only an "
+                                 "occlusion is left"}
+            if self.pending:
+                return {"error": "the last check found new problems: discard_draft, then check_draft again"}
+            left = [f for f in self.last_check.findings if f.kind != "occlusion"]
+            if left:
+                what = ", ".join(f"{f.kind} at {f.location_vox}" for f in left)
+                return {"error": f"QC still finds more than an occlusion: {what}. Fix it if the evidence is clear "
+                                 "(look_at_break / look_at_location first if it is unsure), check_draft, then finish "
+                                 "as 'possible_occlusion'; if it can't be fixed, finish as 'needs_person'"}
         if decision == "repaired":
             if self.last_check is None:
                 return {"error": "run check_draft before finishing as 'repaired'"}
