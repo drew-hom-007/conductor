@@ -133,3 +133,12 @@ def test_a_thin_sliver_or_a_dark_overreach_of_the_map_is_not_a_finding():
     dark = ct_like(cut)  # the CT is soft tissue where the map says artery: the map overreaches
     assert check_mask(cut, ISO, image=dark, anatomy=_cca_map(longer),
                       expected_arteries=["common_carotid_artery_left"]).findings == []
+
+
+def test_an_origin_gap_is_joined_along_the_anatomy_artery_and_read_as_a_gap():
+    whole, right, _ = fork()
+    broken, f = add_gap(whole, ISO, 5.0, np.random.default_rng(1), target=right, at_origin_mm=(0.0, 3.0))
+    anatomy = AnatomyMap({"t": whole.astype(np.int16)}, {"t": {1: "common_carotid_artery_right"}})
+    [g] = check_mask(broken, ISO, image=ct_like(whole), anatomy=anatomy).findings
+    assert g.kind == "gap" and g.evidence["joined_by"] == "anatomy artery between the pieces"
+    assert np.linalg.norm(np.asarray(g.location_vox) - np.asarray(f.center_vox)) <= 6
