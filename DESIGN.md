@@ -152,6 +152,14 @@ reports, standard repairs and scripted-agent outputs exactly. The tool-result wa
 reads, so qwen3:8b must be re-scored on a new fresh set (and the "not fully fixed" fix tested there too).
 Still open from Phase 1: an MCP server for the tools (deferred until a second client needs it).
 
+Since then: hard set 6 (fresh) confirmed the agent fixes (qwen3:8b 45/52 right, 0 occlusions filled, 0 "not
+fully fixed"); benchmark v2 faults and QC v4.4/v4.5 (short cut-offs and origin gaps, each checked on a fresh
+set); and the first Phase 3 stage, **centerline trees** (`conductor/core/centerline_tree.py`,
+`CenterlineStage`): ordered centerlines with a radius per point, each point tagged measured or bridged, tree
+ends tagged where a possible occlusion is left open, segments named by anatomy, written as JSON and VTK
+`.vtp`. The pipeline gained a third status, *partial* (go on, with a stated limit). Next in Phase 3: VMTK
+centerlines as an option, then surfaces and the mesh (needs the open decisions below).
+
 ## Open decisions
 
 1. Where boundary conditions come from (literature values, scaled by vessel size, measured flow).

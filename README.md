@@ -405,6 +405,59 @@ the break. v3 finds the neck's midline from the airway (the body often fills the
 v4 adds the anatomy map and ignores vessel ends where the scan's field of view cuts a vessel off (the
 "CT only" columns are v4 without the map; v3 scored 24/26 gaps and 1 false alarm on seed 0).
 
+### Centerline trees (Phase 3, first stage)
+
+`conductor centerlines <bench> <run> --repaired <folder>` (and the last stage of `conductor case`) turns a
+repaired mask into a **centerline tree**: ordered centerlines with a radius per point, split into segments
+at branch points, each segment named by the anatomy-map artery it lies in. It is the input a downstream
+shape model or CFD tool needs, and it says where each part came from:
+
+- every point is tagged **measured** (in the mask as segmented) or **bridged** (in vessel a repair added);
+- a tree end is tagged **possible_occlusion** where a break QC read as a possible occlusion is left open;
+- short wall bumps that skeletonization turns into side spurs are pruned (shorter than 1.5x the vessel's
+  radius where they leave it), except a stub at a possible occlusion, which is the vessel's real end.
+
+Output per case: `<case>.json` (the tree, the gate's status and reasons) and `<case>.vtp` (VTK PolyData:
+points in scanner mm, point data `Radius` and `Bridged`, cell data `SegmentId` and `Piece`), readable by
+VMTK, SimVascular and ParaView.
+
+**Gate:** *refuse* if the tree is in more pieces than the open occlusions explain (still broken); *partial*
+if a possible occlusion is left open (the tree stops there, tagged) or an expected artery has no centerline;
+warnings for radius jumps over 2.5x along a segment (a possible false narrowing, e.g. a too-thin bridge) and
+for how much of the tree runs through bridged vessel. This needed a third pipeline status, **partial**: go on,
+but with a stated limit (a later mesh stage may not assume flow through an open occlusion).
+
+**Scoring** against the clean reference's tree (the reference minus any occluded stretch): recall and
+precision of centerline points within max(2 mm, 1.5 voxels), median radius error, and per fault whether a
+gap is crossed *and tagged bridged*, whether the tree stops at an occlusion (and is tagged) or runs through
+it, and how much of a removed branch is back.
+
+**First results** (trees from stored repairs, no repair redone):
+
+| | Hard set 5, scripted agent | Hard set 5, qwen3:8b | v2 seed 9, standard repairs |
+|---|---|---|---|
+| Gate: pass / partial / refuse | 33 / 8 / 11 | 36 / 6 / 10 | 52 / 0 / 0 |
+| Centerline recall (precision) | 0.995–1.000 (≥ 0.999) | 0.995–1.000 (≥ 0.999) | 0.993–1.000 (≥ 0.989) |
+| Gaps crossed and tagged bridged | 46 of 52 (6 left open) | 44 of 52 (8 left open) | origin gaps: 9 tagged, 3 crossed untagged, 1 open |
+| Occlusions: tree runs through | **0 of 13** | **0 of 13** | – |
+| Occlusions: stop tagged | 10 of 13 | 9 of 13 | – |
+| Cut-short branches back in the tree | – | – | 25 of 26 |
+
+- The *refuse* cases are the ones the agent left for a person (the tree is still in pieces); the *partial*
+  ones are the cases sent to a clinician (an occlusion left open, tagged).
+- The untagged occlusion stops are cases where QC read the occlusion as a gap (sent to a person), so there is
+  no occlusion finding to tag from.
+- **Straight bridges are too thin:** along bridged stretches the tree's radius is a median **0.55 mm below the
+  true vessel** (double gaps on hard set 5, origin gaps on seed 9), a 12–18% false narrowing on a 3–4.5 mm
+  carotid radius: exactly the kind of error that distorts CFD. Bridges along the anatomy artery and branches
+  added from the anatomy map match the vessel (±0.00 mm). Cause: a straight bridge takes the radius at the
+  very tip of each end, where the cut vessel tapers. Fixing it changes repair results, so it is the next fix,
+  checked on a fresh set.
+- Radius error elsewhere is 0.00 because benchmark masks equal the reference outside the faults; it becomes
+  informative on real model outputs.
+- The `.vtp` files were read back with VTK (VMTK's environment): points, lines, `Radius`, `Bridged`,
+  `SegmentId` and `Piece` all as written, in scanner mm.
+
 ## Install (development)
 
 ```bash

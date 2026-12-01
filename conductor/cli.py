@@ -4,11 +4,12 @@
     conductor repair <bench> <run> [--sure-only]
     conductor agent  <bench> <run> [--agent scripted | --model qwen3:8b [--base-url URL]] [--limit N] [--resume]
     conductor score  <bench> <run>
+    conductor centerlines <bench> <run> [--repaired repaired_agent_scripted]
     conductor case   <case dir> <out dir> [--anatomy] [--profile ...] [--agent ... | --model ...]
     conductor profiles
 
 `case` runs the whole pipeline on one case folder (mask.nii.gz, ct.nii.gz, optional anatomy/) and writes
-repaired.nii.gz, record.json and audit.jsonl. Models run locally through Ollama by default
+repaired.nii.gz, centerlines.json, centerlines.vtp, record.json and audit.jsonl. Models run locally through Ollama by default
 (--base-url http://localhost:11434).
 """
 
@@ -71,6 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("bench", type=Path)
     p.add_argument("run")
 
+    p = sub.add_parser("centerlines", help="centerline trees of a run's repaired cases, scored")
+    p.add_argument("bench", type=Path)
+    p.add_argument("run")
+    p.add_argument("--repaired", default="repaired", help="which repair folder (e.g. repaired_agent_scripted)")
+
     p = sub.add_parser("case", help="the whole pipeline on one case folder")
     p.add_argument("folder", type=Path)
     p.add_argument("out", type=Path)
@@ -104,11 +110,15 @@ def main(argv: list[str] | None = None) -> None:
         runs.run_agent(args.bench, args.run, name, agent, args.limit, args.resume)
     elif args.command == "score":
         score_run(args.bench, args.run)
+    elif args.command == "centerlines":
+        from conductor.workflow.centerlines import run_centerlines
+
+        run_centerlines(args.bench, args.run, args.repaired)
     elif args.command == "case":
         name, agent = _agent(args) if (args.agent or args.model) else ("none", None)
         r = runs.run_case(args.folder, args.out, args.anatomy, agent, name, load_profile(args.profile))
         print(f"{r.case_id}: {r.status} ({r.decision})" + (": " + "; ".join(r.reasons) if r.reasons else ""))
-        print(f"-> {args.out}/repaired.nii.gz, record.json, audit.jsonl")
+        print(f"-> {args.out}/repaired.nii.gz, centerlines.json, centerlines.vtp, record.json, audit.jsonl")
 
 
 if __name__ == "__main__":
