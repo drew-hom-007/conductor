@@ -1,7 +1,7 @@
 """Generate the broken-carotid benchmark from TotalSegmentator-dataset scans.
 
 Usage:
-    python examples/public_demo/make_cases.py <dataset dir> <selection csv> <out dir> [seed] [--hard]
+    python examples/public_demo/make_cases.py <dataset dir> <selection csv> <out dir> [seed] [--hard | --v2]
 
 For every usable scan in the selection CSV (from select_cases.py), the clean arch tree (aorta, trunk,
 subclavians, CCAs) is broken in four ways, with faults only on the common carotids:
@@ -18,6 +18,14 @@ With --hard, the variants are the cases the rules find hard to call:
     faint_occlusion+gap    an occlusion darkened to only 30-60% of the vessel's brightness (close to
                            the gap/occlusion cutoff) and a gap
     double_gap             two gaps 12-20 mm apart, leaving a short loose piece of vessel between them
+    control                no faults
+
+With --v2, the variants copy failures seen in real model outputs:
+
+    origin_gap             a gap (4-10 mm) right where a CCA leaves the trunk or arch (0-4 mm from it),
+                           next to the vessel it should be joined to (and the neighbour it shouldn't)
+    truncated_short        a CCA cut short at its top end by 8-18 mm (under QC's 20 mm missing-stretch rule)
+    truncated_long         a CCA cut short by 22-35 mm
     control                no faults
 
 Output (the agent only ever sees cases/; keys/ is the answer sheet):
@@ -67,6 +75,12 @@ def plan_for(variant: str, rng: np.random.Generator) -> list[dict]:
     if variant == "faint_occlusion+gap":
         return [{"kind": "occlusion", "length_mm": mm(5, 12), "dim_fraction": round(float(rng.uniform(0.3, 0.6)), 2)},
                 {"kind": "gap", "length_mm": mm(3, 9)}]
+    if variant == "origin_gap":
+        return [{"kind": "gap", "length_mm": mm(4, 10), "at_origin_mm": (0.0, 4.0)}]
+    if variant == "truncated_short":
+        return [{"kind": "truncated_branch", "length_mm": mm(8, 18)}]
+    if variant == "truncated_long":
+        return [{"kind": "truncated_branch", "length_mm": mm(22, 35)}]
     if variant == "double_gap":
         return [{"kind": "gap", "length_mm": mm(3, 6)},
                 {"kind": "gap", "length_mm": mm(3, 6), "near_previous_mm": (12.0, 20.0)}]
@@ -75,6 +89,7 @@ def plan_for(variant: str, rng: np.random.Generator) -> list[dict]:
 
 VARIANTS = ["gap+stray", "occlusion+gap", "missing", "control"]
 HARD_VARIANTS = ["long_gap+near_stray", "faint_occlusion+gap", "double_gap", "control"]
+V2_VARIANTS = ["origin_gap", "truncated_short", "truncated_long", "control"]
 
 
 def load_tree(subject: Path):
@@ -93,9 +108,10 @@ def structure_at(labels: np.ndarray, voxel) -> str:
     return TREE[i - 1] if i else "outside the tree"
 
 
-def main(root: Path, selection: Path, out: Path, seed: int = 0, hard: bool = False) -> None:
+def main(root: Path, selection: Path, out: Path, seed: int = 0, hard: bool = False, v2: bool = False) -> None:
     subjects = [r["subject"] for r in csv.DictReader(open(selection)) if r["usable"] == "True"]
-    jobs = [(s, v) for s in subjects for v in (HARD_VARIANTS if hard else VARIANTS)]
+    variants = V2_VARIANTS if v2 else HARD_VARIANTS if hard else VARIANTS
+    jobs = [(s, v) for s in subjects for v in variants]
     numbers = np.random.default_rng(seed).permutation(len(jobs)) + 1  # shuffled case numbers
     (out / "cases").mkdir(parents=True, exist_ok=True)
     (out / "keys" / "references").mkdir(parents=True, exist_ok=True)
@@ -155,4 +171,5 @@ if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if len(args) not in (3, 4):
         sys.exit(__doc__)
-    main(Path(args[0]), Path(args[1]), Path(args[2]), int(args[3]) if len(args) == 4 else 0, "--hard" in sys.argv)
+    main(Path(args[0]), Path(args[1]), Path(args[2]), int(args[3]) if len(args) == 4 else 0, "--hard" in sys.argv,
+         "--v2" in sys.argv)

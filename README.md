@@ -33,7 +33,69 @@ human to approve.
 | occlusion | removes a piece and darkens the CT there (a really blocked artery) | flag it, **not** bridge it |
 | missing_branch | removes a whole terminal branch | add it back |
 | stray_piece | adds a small separate blob near the vessel | delete it |
-| side_swap | swaps two labels (right/left) | swap them back |
+| side_swap | swaps two labels (right/left), for a whole vessel or only part of one | swap them back |
+| truncated_branch | removes the last part of a terminal branch, as when a model stops early where the vessel thins | add it back |
+| gap, at origin | a gap right where a branch leaves the trunk or arch, next to the vessel it leaves | bridge it to the right vessel |
+
+The last two (and partial side swaps) copy failures seen in real model outputs. `make_cases.py ... --v2`
+builds a set with them: origin_gap, truncated_short (8–18 mm, under QC's 20 mm missing-stretch rule),
+truncated_long (22–35 mm) and a control per scan. A repair of a missing or cut-short branch only counts
+as right if at least half of the removed vessel is back. For labelled (left/right) masks,
+`conductor.core.sides.check_sides` finds whole and partial side swaps; it isn't in the pipeline yet,
+which still takes one-class masks.
+
+**First v2 set (seed 7, 52 cases, QC v4.3 with the anatomy map, run once):**
+
+| v2 variant (13 each) | QC result |
+|---|---|
+| truncated_long (22–35 mm) | 13/13 found (as a missing stretch, 1.1 mm location error) |
+| truncated_short (8–18 mm) | **2/13 found**: under the 20 mm missing-stretch rule, as expected |
+| origin_gap | 11/13 found; **2 called a possible occlusion** (the safe direction: not bridged, sent to a person) |
+| control | 0/13 with any finding |
+
+One false alarm is a benchmark artefact (a cut that also left a loose voxel, called a stray). The short
+truncations were the next QC problem: a cut-short CCA keeps its piece count, so only the anatomy map
+can show it, and stretches under 20 mm were ignored on purpose (the map may overreach a little).
+
+**QC v4.4: short cut-off ends.** A missing end stretch of 8–20 mm now counts if it is a real piece of
+artery and the CT shows contrast there: it must fill at least 30% of the artery's own cross-section (a
+map that runs on as a thin sliver doesn't), and the CT along it must be at least 0.7x the vessel's
+brightness (a map that overreaches into soft tissue doesn't). These findings are always unsure, so they
+go to the agent or a person. Longer stretches use the old rule unchanged. Developed on seed 7, then run
+once on a fresh seed-8 set:
+
+| v2, QC with anatomy map | seed 7, v4.3 | seed 7, v4.4 (dev) | **seed 8, v4.4 (fresh)** |
+|---|---|---|---|
+| Cut short by 8–18 mm, found | 2/13 | 12/13 | **13/13** |
+| Cut short by 22–35 mm, found | 13/13 | 13/13 | **13/13** |
+| Gap at the origin, found | 11/13 | 11/13 | **9/13** |
+| Controls with any finding | 0/13 | 0/13 | **0/13** |
+
+The one short cut still missed on seed 7 is one the anatomy map itself doesn't reach past. **Gaps at the
+origin are the remaining weak spot:** on seed 8, 1 was called an occlusion and 3 were found too far from
+the cut (2 of them called an occlusion), all in the safe direction (nothing is bridged that shouldn't
+be), but they leave the carotid cut off from the trunk. The CT sampled right at the origin, where the
+vessel meets the trunk, seems to read dark; that needs a closer look. Re-running hard set 5 with v4.4
+changed none of its 52 QC reports.
+
+**QC v4.5: gaps at a branch's origin.** The closer look showed QC wasn't misreading the CT; it was joining
+the wrong pieces. A carotid cut off at its origin was paired with the *nearest* vessel (a 6 mm jump
+sideways to the subclavian, or 60 mm across to the other side), and the CT along that jump is dark,
+hence "occlusion". Now a stretch of anatomy-map artery outside the mask that touches exactly two pieces
+is taken as the missing piece of vessel between them: the pieces are joined along it (from each piece's
+centerline point nearest to it, so a bridge is as wide as the vessel) and the CT is sampled inside it.
+
+| v2 origin gaps (13 per set) | seed 7, v4.4 | seed 7, v4.5 (dev) | **seed 9, v4.5 (fresh)** |
+|---|---|---|---|
+| Found as a gap | 11 | 13 | **13** |
+| Called a possible occlusion | 2 | 0 | **0** |
+| Repaired with the right piece count | – | – | **13** (wrong additions under 50 mm³ in every case) |
+
+Seed 9 also: short and long cut-offs 25/26, controls 0/13. Its 5 false alarms all come from 2 cases where
+the generator's cut also left 3–4 loose crumbs of vessel (each crumb got its own tiny "gap"); the generator
+now rejects cuts that leave more than the one intended piece. **Hard set 5 with v4.5:** detection unchanged
+(gaps 52/52, strays 13/13, occlusions 10/13, 0 false alarms), the scripted agent's outcomes identical
+(41 right, 0 filled), "repair everything" 46 right (was 45).
 
 ```python
 from conductor.benchmark import make_case

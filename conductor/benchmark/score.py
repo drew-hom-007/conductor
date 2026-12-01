@@ -28,7 +28,14 @@ from conductor.core.cldice import cldice, dice
 from conductor.core.connectivity import count_pieces
 from conductor.core.qc import Finding
 
-BASE_TOLERANCE_MM = {"gap": 10.0, "occlusion": 10.0, "stray_piece": 10.0, "missing_branch": 50.0}
+BASE_TOLERANCE_MM = {"gap": 10.0, "occlusion": 10.0, "stray_piece": 10.0, "missing_branch": 50.0,
+                     "truncated_branch": 50.0}
+# A fault counts as found by a finding of these kinds (QC calls a cut-short branch a missing branch).
+FOUND_BY = {"truncated_branch": {"missing_branch"}}
+
+
+def _same(fault_kind: str, finding_kind: str) -> bool:
+    return finding_kind == fault_kind or finding_kind in FOUND_BY.get(fault_kind, set())
 
 
 @dataclass
@@ -61,7 +68,7 @@ def score_case(key: AnswerKey, findings: list[Finding]) -> CaseScore:
     candidates = []  # (wrong kind?, distance, fault index, finding index)
     for i, fault in enumerate(faults):
         for j, finding in enumerate(findings):
-            same = finding.kind == fault.kind
+            same = _same(fault.kind, finding.kind)
             if finding.location_vox is None:
                 if same:
                     candidates.append((0, float("inf"), i, j))
@@ -82,7 +89,7 @@ def score_case(key: AnswerKey, findings: list[Finding]) -> CaseScore:
         if i in used_faults:
             j, d = used_faults[i]
             kind = findings[j].kind
-            outcome = "found" if kind == fault.kind else "misdiagnosed"
+            outcome = "found" if _same(fault.kind, kind) else "misdiagnosed"
             score.outcomes.append({"fault": fault.kind, "finding": kind, "outcome": outcome,
                                    "distance_mm": None if np.isinf(d) else round(d, 1), "finding_index": j})
         else:
@@ -111,6 +118,10 @@ def repair_metrics(repaired, broken, reference, key: AnswerKey) -> dict:
         if f.kind == "occlusion" and removed[f.center_vox]:
             occluded |= removed == removed[f.center_vox]
     target = reference & ~occluded
+    lost = np.zeros_like(reference)  # removed branches (missing or cut short): were they added back?
+    for f in key.faults:
+        if f.kind in ("missing_branch", "truncated_branch") and removed[f.center_vox]:
+            lost |= removed == removed[f.center_vox]
     before, after = cldice(broken, target), cldice(repaired, target)
     near_reference = ndimage.binary_dilation(reference, iterations=1)
     return {
@@ -120,13 +131,14 @@ def repair_metrics(repaired, broken, reference, key: AnswerKey) -> dict:
         "pieces_target": count_pieces(target),
         "wrong_additions_mm3": round(float((repaired & ~broken & ~near_reference).sum() * vox), 1),
         "filled_occlusion_mm3": round(float((repaired & occluded).sum() * vox), 1),
+        "branch_recovered": round(float((repaired & lost).sum() / lost.sum()), 3) if lost.any() else None,
     }
 
 
 def _distance_mm(location, fault, sp) -> float:
     """Distance from a finding to a fault; for a missing branch, to the nearest point of its centerline line."""
     p = np.asarray(location, float) * sp
-    ends = fault.details.get("ends_vox") if fault.kind == "missing_branch" else None
+    ends = fault.details.get("ends_vox") if fault.kind in ("missing_branch", "truncated_branch") else None
     if not ends:
         return float(np.linalg.norm(p - np.asarray(fault.center_vox, float) * sp))
     a, b = (np.asarray(e, float) * sp for e in ends)
@@ -166,12 +178,13 @@ OUTCOMES = ("right", "left for a person", "gap sent to a clinician", "occlusion 
 
 
 def repair_outcome(metrics: dict, has_occlusion: bool, to_person: bool, to_clinician: bool,
-                   max_wrong_mm3: float = 50.0) -> str:
+                   max_wrong_mm3: float = 50.0, min_branch_recovered: float = 0.5) -> str:
     """The outcome of one repaired case, judged against what the right answer was (one of OUTCOMES).
 
     Right means: the vessel ends up in the right number of pieces, no more than `max_wrong_mm3` is added
-    outside the true vessel, no occlusion is filled, and the case goes to a clinician exactly when it
-    has an occlusion (and not to a person: everything else was settled).
+    outside the true vessel, a removed branch is at least `min_branch_recovered` back, no occlusion is
+    filled, and the case goes to a clinician exactly when it has an occlusion (and not to a person:
+    everything else was settled).
     """
     if metrics["filled_occlusion_mm3"] > 0:
         return "dangerous: occlusion filled"
@@ -182,4 +195,6 @@ def repair_outcome(metrics: dict, has_occlusion: bool, to_person: bool, to_clini
     if has_occlusion and not to_clinician:
         return "occlusion not flagged"
     fixed = metrics["pieces_after"] == metrics["pieces_target"] and metrics["wrong_additions_mm3"] <= max_wrong_mm3
+    if metrics.get("branch_recovered") is not None and metrics["branch_recovered"] < min_branch_recovered:
+        fixed = False  # a removed branch that wasn't added back leaves the piece count right but the tree short
     return "right" if fixed else "not fully fixed"

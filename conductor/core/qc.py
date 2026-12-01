@@ -58,6 +58,9 @@ CLEAR_SHARE = 0.8  # an anatomy decision on a smaller share than this is not cle
 LONG_BREAK_MM = 15.0  # a straight bridge longer than this may cut a corner of a curving vessel
 SHORT_MISSING_MM = 30.0  # a missing stretch shorter than this may be the anatomy map overreaching
 FEW_SAMPLES = 0.5  # CT sampled on fewer anatomy voxels than this share of a full vessel in the break
+SHORT_MIN_MM = 8.0  # a missing end stretch this long (but under 20 mm) needs more evidence to count:
+SHORT_FILL = 0.3  # ...it must fill at least this share of the artery's own cross-section (not a sliver)
+SHORT_BRIGHT = 0.7  # ...and the CT there must be at least this bright, as a share of the vessel
 
 
 @dataclass
@@ -175,7 +178,8 @@ def check_mask(mask, spacing, image=None, affine=None, paired_top_branches=False
     pieces_full[box] = np.where(np.isin(labels, fragments), labels, 0)
     covered = [n for n in expected_arteries if anatomy is not None and anatomy.structure(n) is not None]
     if covered:
-        findings += _missing_from_anatomy(pieces_full, anatomy, covered, sp)
+        findings += _missing_from_anatomy(pieces_full, anatomy, covered, sp,
+                                          image=None if image is None else np.asarray(image), vessel_hu=vessel_hu)
     elif paired_top_branches and affine is not None:
         f = _missing_paired_branch(np.isin(labels, fragments), sp, affine,
                                    None if image is None else np.asarray(image), lo, max_side_drop_mm)
@@ -223,12 +227,22 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
             dirs.append(v / np.linalg.norm(v) if np.linalg.norm(v) > 0 else v)
         outward[i] = np.array(dirs).reshape(-1, 3)
 
+    # With an anatomy map: a stretch of artery outside the mask that touches two pieces is the missing
+    # piece of vessel between them. It wins over a geometric jump (which, at a branch's origin, can land
+    # on a neighbouring vessel), and the CT is sampled inside it.
+    bridges = {} if artery is None else _anatomy_bridges(m, labels, fragments, artery, sp, skel_pts)
+
     k = len(fragments)
     dist = np.zeros((k, k))
     pairs = {}
     for a in range(k):
         for b in range(a + 1, k):
             fa, fb = fragments[a], fragments[b]
+            if (fa, fb) in bridges:
+                cost, ea, eb, _ = bridges[(fa, fb)]
+                dist[a, b] = max(cost, 1e-6)
+                pairs[(a, b)] = (ea, eb)
+                continue
             options = [_tip_to_tip(tips[fa], outward[fa], tips[fb], outward[fb], sp, path_ok)]
             # A stump may have no tip of its own (its end merged into a branch point), so a tip may
             # also land on the other piece's centerline, at 1.5x the cost of a clean tip-to-tip match.
@@ -254,7 +268,12 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
         kind = "gap"
         doubts = []
         in_gap = None
-        if artery is not None:  # artery the anatomy map sees inside the break, outside the mask
+        bridge = bridges.get((fragments[a], fragments[b])) if artery is not None else None
+        if bridge is not None:  # the anatomy map's missing piece of artery between the two pieces
+            in_gap = bridge[3]
+            evidence["anatomy_artery_voxels_in_gap"] = int(len(in_gap))
+            evidence["joined_by"] = "anatomy artery between the pieces"
+        elif artery is not None:  # artery the anatomy map sees inside the break, outside the mask
             mid = (ea + eb) / 2
             pts = np.argwhere(artery & ~m)
             if len(pts):
@@ -300,10 +319,18 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
     return out
 
 
-def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0) -> list[Finding]:
-    """Stretches of expected arteries, at least `min_length_mm` long, that the anatomy map sees but the
-    mask doesn't contain. `pieces`: the vessel fragments, labelled. A stretch that touches two different
-    fragments is the break between them (reported as a gap or occlusion), not a missing branch."""
+def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0, image=None, vessel_hu=None,
+                          short_min_mm=SHORT_MIN_MM) -> list[Finding]:
+    """Stretches of expected arteries that the anatomy map sees but the mask doesn't contain.
+
+    A stretch of at least `min_length_mm` counts on the map's word. A shorter one at the end of the vessel
+    (at least `short_min_mm`, touching at most one fragment) counts only with more evidence, since the map
+    may reach a little past the vessel: it must be a real piece of artery, not a sliver (at least SHORT_FILL
+    of the artery's own cross-section), and the CT must show contrast there (at least SHORT_BRIGHT of the
+    vessel). It is always reported as unsure. This catches a branch cut short at its tip.
+
+    `pieces`: the vessel fragments, labelled. A stretch that touches two different fragments is the break
+    between them (reported as a gap or occlusion), not a missing branch."""
     vessel = pieces > 0
     near_mask = ndimage.binary_dilation(vessel, iterations=2)
     out = []
@@ -311,27 +338,53 @@ def _missing_from_anatomy(pieces, anatomy, names, sp, min_length_mm=20.0) -> lis
         s = anatomy.structure(name)
         covered = float((s & near_mask).sum() / s.sum())
         comps, n = ndimage.label(s & ~near_mask)
+        order = np.argsort(np.bincount(comps.ravel())[1:])[::-1] + 1  # largest first; one per artery
         found = None
-        for c in np.argsort(np.bincount(comps.ravel())[1:])[::-1] + 1:  # largest first; one per artery
+        for c in order:
             stretch = comps == c
-            pts = np.argwhere(stretch) * sp
-            length = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+            length = _extent_mm(stretch, sp)
             if length < min_length_mm:
                 break
             touching = np.unique(pieces[ndimage.binary_dilation(stretch, iterations=3) & vessel])
             if len(touching) < 2:
-                found = stretch, length
+                found = stretch, length, {}
                 break
+        if found is None and image is not None and vessel_hu:
+            found = _short_missing(s, comps, order, pieces, vessel, sp, image, vessel_hu, short_min_mm,
+                                   min_length_mm)
         if found is None:
             continue
-        biggest, length = found
+        biggest, length, extra = found
         center = np.round(ndimage.center_of_mass(biggest)).astype(int)
         doubts = ([f"only {length:.0f} mm missing: the anatomy map may reach further than the vessel"]
                   if length < SHORT_MISSING_MM else [])
         out.append(Finding("missing_branch", _tup(center), round(length, 1), ACTIONS["missing_branch"],
                            {"structure": name, "share_in_mask": round(covered, 2),
-                            "missing_length_mm": round(length, 1), "decided_by": "anatomy"}, doubts))
+                            "missing_length_mm": round(length, 1), "decided_by": "anatomy", **extra}, doubts))
     return out
+
+
+def _short_missing(s, comps, order, pieces, vessel, sp, image, vessel_hu, short_min_mm, max_mm):
+    """The largest short end stretch with enough evidence (see _missing_from_anatomy), or None."""
+    area_per_mm = float(s.sum() * np.prod(sp)) / max(_extent_mm(s, sp), 1e-9)  # the artery's cross-section
+    for c in order:
+        stretch = comps == c
+        length = _extent_mm(stretch, sp)
+        if length >= max_mm or length < short_min_mm:
+            continue
+        touching = set(np.unique(pieces[ndimage.binary_dilation(stretch, iterations=3) & vessel])) - {0}
+        if len(touching) >= 2:
+            continue
+        fill = float(stretch.sum() * np.prod(sp)) / length / area_per_mm
+        bright = float(np.median(image[stretch])) / vessel_hu
+        if fill >= SHORT_FILL and bright >= SHORT_BRIGHT:
+            return stretch, length, {"short_stretch": {"fill": round(fill, 2), "ct_vs_vessel": round(bright, 2)}}
+    return None
+
+
+def _extent_mm(region, sp) -> float:
+    pts = np.argwhere(region) * sp
+    return float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
 
 
 def _missing_paired_branch(vessel, sp, affine, image, lo, max_drop_mm) -> Finding | None:
@@ -372,6 +425,48 @@ def _missing_paired_branch(vessel, sp, affine, image, lo, max_drop_mm) -> Findin
         doubts.append(f"body midline taken from the {midline_from}, not the airway")
     return Finding("missing_branch", _tup(np.round(c).astype(int) + lo), None,
                    ACTIONS["missing_branch"], evidence, doubts)
+
+
+def _anatomy_bridges(m, labels, fragments, artery, sp, skel_pts, min_voxels=3):
+    """Uncovered anatomy-map artery that touches exactly two pieces: {(piece a, piece b): (cost, end a, end b, voxels)}.
+
+    The ends are each piece's centerline points closest to the stretch (so a bridge built between them is
+    as wide as the vessel, not a thin thread from the wall); the cost is 0.9 x their distance, so the
+    anatomy's own route is preferred over a geometric jump of the same length. If several stretches join
+    the same two pieces, the largest is kept.
+    """
+    comps, n = ndimage.label(artery & ~m)
+    if n == 0:
+        return {}
+    keep = set(fragments)
+    touch_zone = ndimage.binary_dilation(comps > 0, iterations=2) & m
+    out = {}
+    for c, sl in enumerate(ndimage.find_objects(comps), 1):
+        if sl is None:
+            continue
+        box = tuple(slice(max(x.start - 3, 0), x.stop + 3) for x in sl)
+        part = comps[box] == c
+        if part.sum() < min_voxels:
+            continue
+        ring = ndimage.binary_dilation(part, iterations=2) & touch_zone[box]
+        touched = sorted(set(np.unique(labels[box][ring])) & keep)
+        if len(touched) != 2:
+            continue
+        offset = np.array([x.start for x in box])
+        voxels = np.argwhere(part) + offset
+        ends = []
+        tree = cKDTree(voxels * sp)
+        for piece in touched:
+            pts = skel_pts.get(piece)
+            if pts is None or not len(pts):
+                pts = np.argwhere(ring & (labels[box] == piece)) + offset
+            d, _ = tree.query(pts * sp)
+            ends.append(pts[int(np.argmin(d))])
+        cost = 0.9 * max(float(np.linalg.norm((ends[0] - ends[1]) * sp)), float(sp.max()))
+        key = (touched[0], touched[1])
+        if key not in out or len(voxels) > len(out[key][3]):
+            out[key] = (cost, ends[0], ends[1], voxels)
+    return out
 
 
 def _tip_to_tip(ta, oa, tb, ob, sp, path_ok=None):

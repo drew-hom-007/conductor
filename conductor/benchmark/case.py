@@ -8,7 +8,8 @@ from dataclasses import asdict, dataclass
 import numpy as np
 from scipy import ndimage
 
-from conductor.benchmark.faults import Fault, add_gap, add_occlusion, add_stray_piece, remove_branch
+from conductor.benchmark.faults import (Fault, add_gap, add_occlusion, add_stray_piece, remove_branch,
+                                        truncate_branch)
 
 
 @dataclass
@@ -75,6 +76,8 @@ def make_case(mask, spacing, plan, seed, case_id="case_000", image=None, target=
             sub, sub_img, f = add_occlusion(sub, sub_img, spacing, **params, **common)
         elif kind == "missing_branch":
             sub, f = remove_branch(sub, spacing, **params, **common)
+        elif kind == "truncated_branch":
+            sub, f = truncate_branch(sub, spacing, **params, **common)
         elif kind == "stray_piece":
             sub, f = add_stray_piece(sub, spacing, **params, **common)
         else:
@@ -89,6 +92,9 @@ def make_case(mask, spacing, plan, seed, case_id="case_000", image=None, target=
         f.center_vox = tuple(int(c + o) for c, o in zip(f.center_vox, lo))
         if "ends_vox" in f.details:
             f.details["ends_vox"] = [[int(c + o) for c, o in zip(e, lo)] for e in f.details["ends_vox"]]
+        for k in ("tip_vox", "new_end_vox"):
+            if k in f.details:
+                f.details[k] = [int(c + o) for c, o in zip(f.details[k], lo)]
     key = AnswerKey(case_id, int(seed), tuple(float(s) for s in spacing), faults)
     return out, img, key
 
