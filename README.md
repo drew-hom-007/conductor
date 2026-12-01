@@ -78,6 +78,25 @@ be), but they leave the carotid cut off from the trunk. The CT sampled right at 
 vessel meets the trunk, seems to read dark; that needs a closer look. Re-running hard set 5 with v4.4
 changed none of its 52 QC reports.
 
+**QC v4.5: gaps at a branch's origin.** The closer look showed QC wasn't misreading the CT; it was joining
+the wrong pieces. A carotid cut off at its origin was paired with the *nearest* vessel (a 6 mm jump
+sideways to the subclavian, or 60 mm across to the other side), and the CT along that jump is dark,
+hence "occlusion". Now a stretch of anatomy-map artery outside the mask that touches exactly two pieces
+is taken as the missing piece of vessel between them: the pieces are joined along it (from each piece's
+centerline point nearest to it, so a bridge is as wide as the vessel) and the CT is sampled inside it.
+
+| v2 origin gaps (13 per set) | seed 7, v4.4 | seed 7, v4.5 (dev) | **seed 9, v4.5 (fresh)** |
+|---|---|---|---|
+| Found as a gap | 11 | 13 | **13** |
+| Called a possible occlusion | 2 | 0 | **0** |
+| Repaired with the right piece count | – | – | **13** (wrong additions under 50 mm³ in every case) |
+
+Seed 9 also: short and long cut-offs 25/26, controls 0/13. Its 5 false alarms all come from 2 cases where
+the generator's cut also left 3–4 loose crumbs of vessel (each crumb got its own tiny "gap"); the generator
+now rejects cuts that leave more than the one intended piece. **Hard set 5 with v4.5:** detection unchanged
+(gaps 52/52, strays 13/13, occlusions 10/13, 0 false alarms), the scripted agent's outcomes identical
+(41 right, 0 filled), "repair everything" 46 right (was 45).
+
 ```python
 from conductor.benchmark import make_case
 plan = [{"kind": "gap", "length_mm": 3}, {"kind": "missing_branch"}, {"kind": "stray_piece"}]

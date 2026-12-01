@@ -227,12 +227,22 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
             dirs.append(v / np.linalg.norm(v) if np.linalg.norm(v) > 0 else v)
         outward[i] = np.array(dirs).reshape(-1, 3)
 
+    # With an anatomy map: a stretch of artery outside the mask that touches two pieces is the missing
+    # piece of vessel between them. It wins over a geometric jump (which, at a branch's origin, can land
+    # on a neighbouring vessel), and the CT is sampled inside it.
+    bridges = {} if artery is None else _anatomy_bridges(m, labels, fragments, artery, sp, skel_pts)
+
     k = len(fragments)
     dist = np.zeros((k, k))
     pairs = {}
     for a in range(k):
         for b in range(a + 1, k):
             fa, fb = fragments[a], fragments[b]
+            if (fa, fb) in bridges:
+                cost, ea, eb, _ = bridges[(fa, fb)]
+                dist[a, b] = max(cost, 1e-6)
+                pairs[(a, b)] = (ea, eb)
+                continue
             options = [_tip_to_tip(tips[fa], outward[fa], tips[fb], outward[fb], sp, path_ok)]
             # A stump may have no tip of its own (its end merged into a branch point), so a tip may
             # also land on the other piece's centerline, at 1.5x the cost of a clean tip-to-tip match.
@@ -258,7 +268,12 @@ def _breaks(m, labels, fragments, sp, img, dark_fraction, local_mm, lo, artery=N
         kind = "gap"
         doubts = []
         in_gap = None
-        if artery is not None:  # artery the anatomy map sees inside the break, outside the mask
+        bridge = bridges.get((fragments[a], fragments[b])) if artery is not None else None
+        if bridge is not None:  # the anatomy map's missing piece of artery between the two pieces
+            in_gap = bridge[3]
+            evidence["anatomy_artery_voxels_in_gap"] = int(len(in_gap))
+            evidence["joined_by"] = "anatomy artery between the pieces"
+        elif artery is not None:  # artery the anatomy map sees inside the break, outside the mask
             mid = (ea + eb) / 2
             pts = np.argwhere(artery & ~m)
             if len(pts):
@@ -410,6 +425,48 @@ def _missing_paired_branch(vessel, sp, affine, image, lo, max_drop_mm) -> Findin
         doubts.append(f"body midline taken from the {midline_from}, not the airway")
     return Finding("missing_branch", _tup(np.round(c).astype(int) + lo), None,
                    ACTIONS["missing_branch"], evidence, doubts)
+
+
+def _anatomy_bridges(m, labels, fragments, artery, sp, skel_pts, min_voxels=3):
+    """Uncovered anatomy-map artery that touches exactly two pieces: {(piece a, piece b): (cost, end a, end b, voxels)}.
+
+    The ends are each piece's centerline points closest to the stretch (so a bridge built between them is
+    as wide as the vessel, not a thin thread from the wall); the cost is 0.9 x their distance, so the
+    anatomy's own route is preferred over a geometric jump of the same length. If several stretches join
+    the same two pieces, the largest is kept.
+    """
+    comps, n = ndimage.label(artery & ~m)
+    if n == 0:
+        return {}
+    keep = set(fragments)
+    touch_zone = ndimage.binary_dilation(comps > 0, iterations=2) & m
+    out = {}
+    for c, sl in enumerate(ndimage.find_objects(comps), 1):
+        if sl is None:
+            continue
+        box = tuple(slice(max(x.start - 3, 0), x.stop + 3) for x in sl)
+        part = comps[box] == c
+        if part.sum() < min_voxels:
+            continue
+        ring = ndimage.binary_dilation(part, iterations=2) & touch_zone[box]
+        touched = sorted(set(np.unique(labels[box][ring])) & keep)
+        if len(touched) != 2:
+            continue
+        offset = np.array([x.start for x in box])
+        voxels = np.argwhere(part) + offset
+        ends = []
+        tree = cKDTree(voxels * sp)
+        for piece in touched:
+            pts = skel_pts.get(piece)
+            if pts is None or not len(pts):
+                pts = np.argwhere(ring & (labels[box] == piece)) + offset
+            d, _ = tree.query(pts * sp)
+            ends.append(pts[int(np.argmin(d))])
+        cost = 0.9 * max(float(np.linalg.norm((ends[0] - ends[1]) * sp)), float(sp.max()))
+        key = (touched[0], touched[1])
+        if key not in out or len(voxels) > len(out[key][3]):
+            out[key] = (cost, ends[0], ends[1], voxels)
+    return out
 
 
 def _tip_to_tip(ta, oa, tb, ob, sp, path_ok=None):

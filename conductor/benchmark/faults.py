@@ -103,7 +103,9 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
     The cut is a short cylinder across the vessel, `length_mm` long along the local centerline
     direction. A cut only counts if the vessel just before it and just after it end up in different
     pieces: counting pieces is not enough, since a cut can leave a loose voxel (one more piece) while
-    the vessel stays joined to the tree some other way.
+    the vessel stays joined to the tree some other way. And it must make exactly one new piece: a cut that
+    also leaves loose crumbs (seen at branch origins) would score each crumb as a false alarm.
+    (Sets generated before Dec 2026 allowed crumbs; regenerating one with the same seed can differ.)
     """
     mask = np.asarray(mask) > 0
     target = _check_target(target, mask)
@@ -142,7 +144,8 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
             region &= target
         new = mask & ~region
         delta = count_pieces(new) - before
-        if delta >= 1 and _splits(new, spacing, c, direction, length_mm, radius):
+        # exactly one new piece: a cut that also leaves loose crumbs of vessel isn't the fault we mean to make
+        if delta == 1 and _splits(new, spacing, c, direction, length_mm, radius):
             return new, region, tuple(int(v) for v in c), delta, radius
     raise ValueError(f"no cut split the vessel in {max_tries} tries")
 
