@@ -10,7 +10,7 @@ human to approve.
 > Status: early work in progress. Done: core metrics (step 1), the broken-vessel benchmark (step 2),
 > a rule-based QC check scored against it (step 3), the repair tools with an anatomy map, and the agent's
 > tool layer with a scripted agent and a local AI model driving it (step 4), checked on two fresh hard
-> sets. Where this is going (CT in, centerlines and a CFD-ready mesh out) and the known problems: [DESIGN.md](DESIGN.md).
+> sets, then centerline trees and CFD-ready surfaces (STL per named face). Where this is going (CT in, centerlines and a CFD-ready mesh out) and the known problems: [DESIGN.md](DESIGN.md).
 
 ## What's here so far
 
@@ -23,6 +23,8 @@ human to approve.
 | `conductor.core.qc` | Finds what is wrong with a mask without the answer: stray blobs, breaks (gap vs possible occlusion, from the CT), a missing paired branch | The deterministic baseline the agent has to beat |
 | `conductor.core.anatomy` | Reads TotalSegmentator label maps; says what a region lies in (artery, vein, bone) | Tells a stray in a vein from a cut-off piece of artery; shows where a missing artery should be |
 | `conductor.core.repair` | Bridges gaps, deletes strays, adds missing arteries, never fills an occlusion, then re-runs QC | The repair half of detect → diagnose → repair → verify |
+| `conductor.core.centerline_tree` | Centerline tree with a radius per point; each stretch tagged measured / bridged, ends tagged at possible occlusions | What a shape model or CFD tool needs, with where each part came from |
+| `conductor.core.surface` | CFD-ready surface: closed, flat named ends (inlet, outlets), bridged faces marked, checked; STL per face zone | What a flow solver (ANSYS, OpenFOAM, SimVascular) needs from the mask |
 | `conductor.benchmark.score` | Matches findings to answer keys: found / misdiagnosed / missed, false alarms, dangerous calls; repair quality | How every method is compared |
 
 ### Benchmark faults
@@ -405,6 +407,121 @@ the break. v3 finds the neck's midline from the airway (the body often fills the
 v4 adds the anatomy map and ignores vessel ends where the scan's field of view cuts a vessel off (the
 "CT only" columns are v4 without the map; v3 scored 24/26 gaps and 1 false alarm on seed 0).
 
+### Centerline trees (Phase 3, first stage)
+
+`conductor centerlines <bench> <run> --repaired <folder>` (and the last stage of `conductor case`) turns a
+repaired mask into a **centerline tree**: ordered centerlines with a radius per point, split into segments
+at branch points, each segment named by the anatomy-map artery it lies in. It is the input a downstream
+shape model or CFD tool needs, and it says where each part came from:
+
+- every point is tagged **measured** (in the mask as segmented) or **bridged** (in vessel a repair added);
+- a tree end is tagged **possible_occlusion** where a break QC read as a possible occlusion is left open;
+- short wall bumps that skeletonization turns into side spurs are pruned (shorter than 1.5x the vessel's
+  radius where they leave it), except a stub at a possible occlusion, which is the vessel's real end.
+
+Output per case: `<case>.json` (the tree, the gate's status and reasons) and `<case>.vtp` (VTK PolyData:
+points in scanner mm, point data `Radius` and `Bridged`, cell data `SegmentId` and `Piece`), readable by
+VMTK, SimVascular and ParaView.
+
+**Gate:** *refuse* if the tree is in more pieces than the open occlusions explain (still broken); *partial*
+if a possible occlusion is left open (the tree stops there, tagged) or an expected artery has no centerline;
+warnings for radius jumps over 2.5x along a segment (a possible false narrowing, e.g. a too-thin bridge) and
+for how much of the tree runs through bridged vessel. This needed a third pipeline status, **partial**: go on,
+but with a stated limit (a later mesh stage may not assume flow through an open occlusion).
+
+**Scoring** against the clean reference's tree (the reference minus any occluded stretch): recall and
+precision of centerline points within max(2 mm, 1.5 voxels), median radius error, and per fault whether a
+gap is crossed *and tagged bridged*, whether the tree stops at an occlusion (and is tagged) or runs through
+it, and how much of a removed branch is back.
+
+**First results** (trees from stored repairs, no repair redone):
+
+| | Hard set 5, scripted agent | Hard set 5, qwen3:8b | v2 seed 9, standard repairs |
+|---|---|---|---|
+| Gate: pass / partial / refuse | 33 / 8 / 11 | 36 / 6 / 10 | 52 / 0 / 0 |
+| Centerline recall (precision) | 0.995–1.000 (≥ 0.999) | 0.995–1.000 (≥ 0.999) | 0.993–1.000 (≥ 0.989) |
+| Gaps crossed and tagged bridged | 46 of 52 (6 left open) | 44 of 52 (8 left open) | origin gaps: 9 tagged, 3 crossed untagged, 1 open |
+| Occlusions: tree runs through | **0 of 13** | **0 of 13** | – |
+| Occlusions: stop tagged | 10 of 13 | 9 of 13 | – |
+| Cut-short branches back in the tree | – | – | 25 of 26 |
+
+- The *refuse* cases are the ones the agent left for a person (the tree is still in pieces); the *partial*
+  ones are the cases sent to a clinician (an occlusion left open, tagged).
+- The untagged occlusion stops are cases where QC read the occlusion as a gap (sent to a person), so there is
+  no occlusion finding to tag from.
+- **Straight bridges are too thin:** along bridged stretches the tree's radius is a median **0.55 mm below the
+  true vessel** (double gaps on hard set 5, origin gaps on seed 9), a 12–18% false narrowing on a 3–4.5 mm
+  carotid radius: exactly the kind of error that distorts CFD. Bridges along the anatomy artery and branches
+  added from the anatomy map match the vessel (±0.00 mm). Cause: a straight bridge takes the radius at the
+  very tip of each end, where the cut vessel tapers. Fixing it changes repair results, so it is the next fix,
+  checked on a fresh set.
+- Radius error elsewhere is 0.00 because benchmark masks equal the reference outside the faults; it becomes
+  informative on real model outputs.
+- The `.vtp` files were read back with VTK (VMTK's environment): points, lines, `Radius`, `Bridged`,
+  `SegmentId` and `Piece` all as written, in scanner mm.
+
+### CFD surfaces (Phase 3, second stage)
+
+`conductor mesh <bench> <run> --repaired <folder> [--region <artery,...>]` (and the last stage of
+`conductor case`) turns the repaired mask and its centerline tree into what a flow solver needs: **one closed
+triangle surface whose vessel ends are cut flat, each end its own named face**.
+
+- **Where to cut:** every open end of the centerline tree, 3 mm inside the tip, across the vessel
+  (perpendicular to the centerline); an end thinner than 1.5 mm is moved back until it is wide enough. A cut
+  only removes vessel that belongs to its own end, so a neighbouring vessel passing close by is not cut too.
+- **Never assume flow through an occlusion:** an end tagged *possible_occlusion* is left closed (wall, no
+  outlet), and the vessel beyond an open occlusion is left out and reported.
+- **The surface:** the mask's signed distance, smoothed and resampled on a finer grid (half a voxel), with
+  each cut taken as min(vessel, plane) so the cap is exactly flat; marching cubes; the cap rims are moved out
+  to the wall; the level is shifted so the surface holds the mask's volume; light Taubin smoothing of the
+  wall only. Paths so thin that smoothing would pinch them off are widened to 0.8 mm radius and reported as
+  **necks** (a thin join, a tight stenosis, or a too-thin bridge: a person should look).
+- **Named faces:** `wall`, `inlet` (the widest open end by default), `outlet_<artery>`. Faces in vessel a
+  repair added are marked **Bridged**. Output per case: `<case>.stl`, one binary STL per face
+  (`<case>_wall.stl`, `_inlet.stl`, `_outlet_*.stl`: the form ANSYS Fluent meshing and OpenFOAM read as
+  separate boundary zones), `<case>.vtp` (cell data `FaceID`, `Bridged`), `<case>_mesh.json` (checks, ends,
+  necks, settings). Scanner mm, the same frame as the CT and the centerline `.vtp`.
+- **`--region`** meshes only part of the tree (the anatomy-map arteries named, e.g. one carotid); its ends
+  at the region's border are cut like any other.
+
+**Gate:** *refuse* if the surface is not closed or not manifold, has a **loop** (two vessels touching, or a
+tunnel through the mask: a false shortcut for flow), an open end without exactly one flat cap, fewer than
+two open ends (e.g. the other end is closed at a possible occlusion: nowhere for flow to go), or a volume
+far from the mask's; *partial* if an end is left closed at a possible occlusion or part of the vessel is
+left out; warnings for necks, moved-back outlets, pieces that fell off at a cut and the bridged share of
+the wall. A loop that only appears on the surface grid (not in the mask) triggers one rebuild on a finer grid.
+
+**Scoring** against the clean reference mask (minus occluded stretches): distance from the surface's wall to
+the reference wall, and on bridged faces the signed distance (below 0 = narrower than the true vessel).
+
+**First results**, hard set 5, scripted-agent repairs, one surface per common carotid (`--region`):
+
+| | Right CCA | Left CCA |
+|---|---|---|
+| Surfaces built (the rest: centerline refused, vessel still broken, left for a person) | 41 of 52 | 41 of 52 |
+| Gate: pass / refuse | 38 / 3 | 36 / 5 |
+| Closed, one piece, one flat cap per end (of those built) | 41 / 41 | 41 / 41 |
+| Wall vs the true wall: median, 95th percentile (case medians) | 0.10 mm, 0.35 mm | 0.10 mm, 0.35 mm |
+| Bridged wall vs the true wall | -0.04 mm (n=12) | -0.01 mm (n=16) |
+| Volume vs the mask | 0.985 (0.969–1.009) | 0.984 (0.974–0.991) |
+| Cap flatness (worst) | 0.0006 mm | 0.0004 mm |
+
+- **Every refusal is an occluded carotid** (its far end closed at the possible occlusion, so no outflow), and
+  **all 13 occluded carotids were stopped**: 8 here, 5 earlier at the centerline gate. None was meshed with
+  flow through the occlusion.
+- 1.5 mm voxels: the 0.10 mm median wall distance is well under a voxel; the 95th percentile (0.35 mm) is
+  where smoothing rounds the voxel staircase.
+- Surfaces have 6–34 thousand triangles (a mesher remeshes them); 9 right-side surfaces have a widened neck,
+  at the bottom of the region where the carotid label meets the brachiocephalic trunk.
+- Read back independently with VTK (vtkSTLReader, vtkFeatureEdges, vtkMassProperties; 10 surfaces): 0 open or
+  non-manifold edges, one piece, the same volume, the named faces adding up to the whole surface, `FaceID`
+  1/2/3 in the `.vtp`. VTK's cleaning drops a handful (0–28) of zero-area slivers per surface.
+- **The whole arch tree is not CFD-ready on these masks:** 38 of 41 refused, 20 of them for loops where
+  neighbouring arch branches touch near their origins in the TotalSegmentator labels (left common carotid
+  against left subclavian, brachiocephalic trunk against left common carotid), plus cut failures where the
+  arch tree's ends are crowded (14) and non-manifold spots (4). Separating touching vessels is a repair the
+  agent does not have yet; until then, mesh one region at a time.
+
 ## Install (development)
 
 ```bash
@@ -421,11 +538,14 @@ conductor qc     <bench> <run> [--anatomy] [--profile carotid_cca]
 conductor repair <bench> <run> [--sure-only]
 conductor agent  <bench> <run> [--agent scripted | --model qwen3:8b] [--limit N] [--resume]
 conductor score  <bench> <run>
+conductor centerlines <bench> <run> [--repaired repaired_agent_scripted]
+conductor mesh   <bench> <run> [--repaired repaired_agent_scripted] [--region common_carotid_artery_right]
 conductor case   <case dir> <out dir> [--anatomy] [--agent scripted | --model qwen3:8b]
 ```
 
 `conductor case` runs the whole pipeline on one case folder (`mask.nii.gz`, `ct.nii.gz`, optional
-`anatomy/`) and writes `repaired.nii.gz`, `record.json` (pass or refuse, with reasons) and `audit.jsonl`.
+`anatomy/`) and writes `repaired.nii.gz`, `centerlines.json`/`.vtp`, `surface/` (the CFD STLs),
+`record.json` (pass, partial or refuse, with reasons) and `audit.jsonl`.
 
 ### How it is built (v0.1)
 
@@ -434,7 +554,8 @@ conductor case   <case dir> <out dir> [--anatomy] [--agent scripted | --model qw
   the target scope (no benchmark yet).
 - **Pipeline** (`conductor/pipeline.py`): stages in a fixed order, each ending in a gate that passes or
   refuses with reasons. Today: QC, then repair (standard repairs for sure findings, the agent for unsure
-  ones). Scan check, segmentation, centerlines, mesh and measurement plug in the same way (DESIGN.md).
+  ones), centerline tree, CFD surface. Scan check, segmentation, the volume mesh and measurement plug in
+  the same way (DESIGN.md).
 - **Tool results lead with plain warnings** ("straight line: clearly bright... qualifies for
   draft_bridge", "still to handle: gap at ...", "finding 0 (gap) was left as it was"), so a small local
   model can decide from text. Tool schemas are strict (no extra arguments, capped text).

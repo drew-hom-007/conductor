@@ -16,7 +16,9 @@ from pathlib import Path
 from conductor.audit import AuditLog
 from conductor.core.qc import QCReport
 from conductor.io import save_nifti
-from conductor.pipeline import Pipeline, QCStage, RepairStage
+from conductor.core.centerline_tree import write_vtp
+from conductor.core.surface import write_surface
+from conductor.pipeline import CenterlineStage, MeshStage, Pipeline, QCStage, RepairStage
 from conductor.profile import Profile, load_profile
 from conductor.workflow import case_folders, load_case
 
@@ -107,14 +109,21 @@ def run_agent(bench: Path, run: str, agent_name: str, agent, limit: int | None =
 
 def run_case(folder: Path, out: Path, use_anatomy: bool, agent=None, agent_name: str = "scripted",
              profile: Profile | None = None):
-    """The whole pipeline on one case folder, from QC on: writes repaired.nii.gz, record.json, audit.jsonl."""
+    """The whole pipeline on one case folder, from QC on: writes repaired.nii.gz, centerlines.json/.vtp,
+    the CFD surface (surface/: surface.stl, one STL per named face, surface.vtp, surface_mesh.json),
+    record.json and audit.jsonl."""
     profile = profile or load_profile()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     audit = AuditLog(out / "audit.jsonl", Path(folder).name, header={"agent": agent_name if agent else None})
     case = load_case(folder, use_anatomy)
-    r = Pipeline([QCStage(), RepairStage(agent, agent_name)], profile).run(case, audit)
+    r = Pipeline([QCStage(), RepairStage(agent, agent_name), CenterlineStage(), MeshStage()], profile).run(case, audit)
     save_nifti(r.mask, case.affine, out / "repaired.nii.gz")
+    if r.tree is not None:
+        (out / "centerlines.json").write_text(json.dumps(r.tree.to_dict(), default=str))
+        write_vtp(r.tree, out / "centerlines.vtp")
+    if r.surface is not None:
+        write_surface(r.surface, out / "surface" / "surface")
     (out / "record.json").write_text(json.dumps({"status": r.status, "decision": r.decision, "reasons": r.reasons,
                                                  "qc": r.qc_report.to_dict(), **r.record}, indent=2, default=str))
     return r

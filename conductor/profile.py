@@ -20,6 +20,8 @@ DEFAULT = "carotid_cca"
 
 _QC_KEYS = {"dark_fraction", "local_mm", "stray_max_mm3", "max_side_drop_mm"}
 _AGENT_KEYS = {"clear_ratio", "max_calls"}
+_MESH_KEYS = {"inlet", "grid_mm", "sigma_mm", "cut_mm", "min_outlet_d_mm", "back_mm", "neck_radius_mm", "margin_mm",
+              "smooth_iterations", "match_volume"}  # optional [mesh] table: core.surface.build_surface options
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class Profile:
     paired_top_branches: bool = True
     qc: dict = field(default_factory=dict)
     agent: dict = field(default_factory=dict)
+    mesh: dict = field(default_factory=dict)
     sha: str = ""  # first 12 hex of the file's SHA-256, recorded in run configs and audit logs
 
     def qc_options(self, use_anatomy: bool) -> dict:
@@ -58,8 +61,8 @@ def load_profile(name_or_path: str | Path = DEFAULT) -> Profile:
     missing = [k for k in ("name", "tree", "expected_arteries", "fault_targets") if k not in d]
     if missing:
         raise ValueError(f"{path}: missing {', '.join(missing)}")
-    qc, agent = d.get("qc", {}), d.get("agent", {})
-    unknown = (set(qc) - _QC_KEYS) | (set(agent) - _AGENT_KEYS)
+    qc, agent, mesh = d.get("qc", {}), d.get("agent", {}), d.get("mesh", {})
+    unknown = (set(qc) - _QC_KEYS) | (set(agent) - _AGENT_KEYS) | (set(mesh) - _MESH_KEYS)
     if unknown:
         raise ValueError(f"{path}: unknown setting(s) {', '.join(sorted(unknown))}")
     outside = [n for n in list(d["expected_arteries"]) + list(d["fault_targets"]) if n not in d["tree"]]
@@ -67,5 +70,5 @@ def load_profile(name_or_path: str | Path = DEFAULT) -> Profile:
         raise ValueError(f"{path}: not in the tree: {', '.join(outside)}")
     return Profile(name=d["name"], description=d.get("description", ""), tree=list(d["tree"]),
                    expected_arteries=list(d["expected_arteries"]), fault_targets=list(d["fault_targets"]),
-                   paired_top_branches=bool(d.get("paired_top_branches", True)), qc=dict(qc), agent=dict(agent),
+                   paired_top_branches=bool(d.get("paired_top_branches", True)), qc=dict(qc), agent=dict(agent), mesh=dict(mesh),
                    sha=hashlib.sha256(raw).hexdigest()[:12])
