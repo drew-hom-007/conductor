@@ -5,11 +5,12 @@
     conductor agent  <bench> <run> [--agent scripted | --model qwen3:8b [--base-url URL]] [--limit N] [--resume]
     conductor score  <bench> <run>
     conductor centerlines <bench> <run> [--repaired repaired_agent_scripted]
+    conductor mesh   <bench> <run> [--repaired repaired_agent_scripted] [--region common_carotid_artery_right]
     conductor case   <case dir> <out dir> [--anatomy] [--profile ...] [--agent ... | --model ...]
     conductor profiles
 
 `case` runs the whole pipeline on one case folder (mask.nii.gz, ct.nii.gz, optional anatomy/) and writes
-repaired.nii.gz, centerlines.json, centerlines.vtp, record.json and audit.jsonl. Models run locally through Ollama by default
+repaired.nii.gz, centerlines.json, centerlines.vtp, surface/ (CFD STLs), record.json and audit.jsonl. Models run locally through Ollama by default
 (--base-url http://localhost:11434).
 """
 
@@ -77,6 +78,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.add_argument("--repaired", default="repaired", help="which repair folder (e.g. repaired_agent_scripted)")
 
+    p = sub.add_parser("mesh", help="CFD surfaces (STL, named faces) of a run's repaired cases, checked and scored")
+    p.add_argument("bench", type=Path)
+    p.add_argument("run")
+    p.add_argument("--repaired", default="repaired", help="which repair folder (e.g. repaired_agent_scripted)")
+    p.add_argument("--limit", type=int, help="only the first N cases")
+    p.add_argument("--region", help="comma-separated anatomy-map arteries to mesh (default: the whole tree)")
+
     p = sub.add_parser("case", help="the whole pipeline on one case folder")
     p.add_argument("folder", type=Path)
     p.add_argument("out", type=Path)
@@ -114,11 +122,15 @@ def main(argv: list[str] | None = None) -> None:
         from conductor.workflow.centerlines import run_centerlines
 
         run_centerlines(args.bench, args.run, args.repaired)
+    elif args.command == "mesh":
+        from conductor.workflow.mesh import run_mesh
+
+        run_mesh(args.bench, args.run, args.repaired, args.limit, args.region.split(",") if args.region else None)
     elif args.command == "case":
         name, agent = _agent(args) if (args.agent or args.model) else ("none", None)
         r = runs.run_case(args.folder, args.out, args.anatomy, agent, name, load_profile(args.profile))
         print(f"{r.case_id}: {r.status} ({r.decision})" + (": " + "; ".join(r.reasons) if r.reasons else ""))
-        print(f"-> {args.out}/repaired.nii.gz, centerlines.json, centerlines.vtp, record.json, audit.jsonl")
+        print(f"-> {args.out}/repaired.nii.gz, centerlines.json, centerlines.vtp, surface/, record.json, audit.jsonl")
 
 
 if __name__ == "__main__":
