@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy import ndimage
 
+from conductor.core.cldice import centerline
 from conductor.core.connectivity import label_pieces
 from conductor.core.qc import Finding, QCReport, check_mask
 
@@ -36,17 +37,51 @@ class RepairLog:
         return sum(a.get("voxels_removed", 0) for a in self.actions)
 
 
-def bridge(mask, spacing, a, b, radius_mm=None) -> tuple[np.ndarray, int]:
-    """Fill a tube from voxel a to voxel b. Radius: the thinner of the two ends (or `radius_mm`).
+def bridge(mask, spacing, a, b, radius_mm=None, allowed=None, info: dict | None = None) -> tuple[np.ndarray, int]:
+    """Fill a tube from voxel a to voxel b, as wide as the vessel (or `radius_mm`). Only adds voxels.
 
-    Only adds voxels. Returns (new mask, voxels added).
+    Without `radius_mm`, the target width is the thinner end's vessel radius, measured 2-8 mm back from
+    the end (see end_radius): right at a cut the vessel tapers, and a bridge as thin as that is a false
+    narrowing. A tube drawn at an angle through the voxel grid comes out thinner than its nominal radius,
+    so it is widened step by step (up to half a voxel) until the width its own centerline reports
+    matches the target.
+
+    `allowed` (e.g. the mask plus the anatomy map's artery, grown by a voxel) is where the vessel can be:
+    a widening step that adds voxels outside it is not taken, so a straight bridge across a curve stops
+    growing where it would cut the corner. Without `allowed`, the bridge is not widened past the
+    grid-aligned radius (it may come out a little thin). `info`, if given, receives what was decided.
+    Returns (new mask, voxels added).
     """
     mask = np.asarray(mask) > 0
     sp = np.asarray(spacing, float)
     a, b = np.asarray(a), np.asarray(b)
-    if radius_mm is None:
-        radius_mm = min(_radius_at(mask, sp, a), _radius_at(mask, sp, b))
-    radius_mm = max(radius_mm, float(sp.max()))  # at least one voxel, or the tube can't connect
+    if radius_mm is not None:
+        return _tube(mask, sp, a, b, max(radius_mm, float(sp.max())))
+    target = min(end_radius(mask, sp, a, corrected=False), end_radius(mask, sp, b, corrected=False))
+    step = float(sp.mean())
+    steps = (-EDGE_CORRECTION, 0.0, 0.15, 0.3, 0.5) if allowed is not None else (-EDGE_CORRECTION,)
+    best, outside0, width, why = None, None, None, "no anatomy map: not widened past the grid-aligned radius"
+    for extra in steps:
+        new, added = _tube(mask, sp, a, b, max(target + extra * step, float(sp.max())))
+        if allowed is not None:
+            outside = int((new & ~mask & ~allowed).sum())
+            if outside0 is None:
+                outside0 = outside
+            elif outside > outside0:
+                why = "widening stopped where it would leave the anatomy map's artery"
+                break
+        best = (new, added)
+        width = _bridge_width(new, mask, sp, a, b)
+        if width >= target - 0.05 * step:
+            why = "as wide as the vessel"
+            break
+    if info is not None:
+        info.update(target_radius_mm=round(target, 2), bridge_radius_mm=None if width is None else round(width, 2),
+                    width=why, thin=width is not None and width < target - 0.25 * step)
+    return best
+
+
+def _tube(mask, sp, a, b, radius_mm):
     lo = np.maximum(np.minimum(a, b) - np.ceil(radius_mm / sp).astype(int) - 1, 0)
     hi = np.minimum(np.maximum(a, b) + np.ceil(radius_mm / sp).astype(int) + 2, mask.shape)
     box = tuple(slice(int(l), int(h)) for l, h in zip(lo, hi))
@@ -59,6 +94,31 @@ def bridge(mask, spacing, a, b, radius_mm=None) -> tuple[np.ndarray, int]:
     added = int((tube & ~mask[box]).sum())
     new[box] |= tube
     return new, added
+
+
+def _bridge_width(new, old, sp, a, b) -> float:
+    """Median distance-transform radius (mm) on the centerline of the added stretch: the same number a
+    centerline tree will report for it."""
+    pad = 8
+    lo = np.maximum(np.minimum(a, b) - pad, 0)
+    hi = np.minimum(np.maximum(a, b) + pad + 1, new.shape)
+    box = tuple(slice(int(l), int(h)) for l, h in zip(lo, hi))
+    sub, added = new[box], new[box] & ~old[box]
+    dist = ndimage.distance_transform_edt(sub, sampling=sp)
+    pts = np.argwhere(centerline(sub) & added)
+    return float(np.median(dist[tuple(pts.T)])) if len(pts) else _axis_width(new, sp, a, b)
+
+
+def _axis_width(mask, sp, a, b) -> float:
+    """Median radius (mm) along the middle third of the a -> b axis: at each sample, the largest
+    distance-transform value within one voxel (the ridge, where a centerline would run)."""
+    lo = np.maximum(np.minimum(a, b) - 8, 0)
+    hi = np.minimum(np.maximum(a, b) + 9, mask.shape)
+    box = tuple(slice(int(l), int(h)) for l, h in zip(lo, hi))
+    dist = ndimage.maximum_filter(ndimage.distance_transform_edt(mask[box], sampling=sp), size=3)
+    t = np.linspace(1 / 3, 2 / 3, 7)
+    vox = np.round(a + t[:, None] * (b - a)).astype(int) - lo
+    return float(np.median(dist[tuple(vox.T)]))
 
 
 def remove_piece(mask, location) -> tuple[np.ndarray, int]:
@@ -96,6 +156,8 @@ def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine
     """
     new = np.asarray(mask) > 0
     log = RepairLog()
+    artery = None if anatomy is None else anatomy.mask_of("artery")
+    allowed = None if artery is None else ndimage.binary_dilation(artery)
     # Deletions first, so a stray can't be bridged into by a later repair.
     order = sorted(findings, key=lambda f: {"stray_piece": 0, "gap": 1, "missing_branch": 2}.get(f.kind, 3))
     for f in order:
@@ -107,9 +169,15 @@ def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine
             action.update(done="deleted piece" if n else "refused: that piece is the main tree",
                           voxels_removed=n)
         elif f.kind == "gap" and "tips_vox" in f.evidence:
-            a, b = f.evidence["tips_vox"]
-            new, n = bridge(new, spacing, a, b)
-            action.update(done="bridged", voxels_added=n)
+            a, b = (np.asarray(t) for t in f.evidence["tips_vox"])
+            filled = None if artery is None else fill_along_artery(new, spacing, artery, a, b)
+            if filled is not None:  # the anatomy map's own piece of vessel: its real path and width
+                new, n = filled
+                action.update(done="bridged (anatomy)", voxels_added=n)
+            else:
+                width = {}
+                new, n = bridge(new, spacing, a, b, allowed=None if allowed is None else allowed | new, info=width)
+                action.update(done="bridged (straight)", voxels_added=n, width=width)
         elif f.kind == "missing_branch" and anatomy is not None and "structure" in f.evidence:
             s = anatomy.structure(f.evidence["structure"])
             if s is None:
@@ -124,6 +192,79 @@ def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine
         log.actions.append(action)
     log.after = check_mask(new, spacing, image=image, affine=affine, anatomy=anatomy, **qc_options)
     return new, log
+
+
+def fill_along_artery(mask, spacing, artery, a, b, max_extra_mm=6.0):
+    """Fill a gap with the anatomy map's own artery between the two ends, if that joins them.
+
+    The candidate voxels are the map's artery outside the mask that touch the pieces holding a and b,
+    within (half the gap + `max_extra_mm`) of the gap's middle, so a long stretch of some other artery
+    isn't pulled in. Returns (new mask, voxels added), or None when the map doesn't join the two ends
+    there (then a straight bridge is the fallback).
+    """
+    mask = np.asarray(mask) > 0
+    sp = np.asarray(spacing, float)
+    a, b = np.asarray(a), np.asarray(b)
+    half = float(np.linalg.norm((a - b) * sp)) / 2 + max_extra_mm
+    mid = (a + b) / 2
+    pad = np.ceil(half / sp).astype(int) + 2
+    lo = np.maximum(np.floor(mid).astype(int) - pad, 0)
+    hi = np.minimum(np.ceil(mid).astype(int) + pad + 1, mask.shape)
+    box = tuple(slice(int(l), int(h)) for l, h in zip(lo, hi))
+    sub = mask[box]
+    rel = (np.indices(sub.shape).reshape(3, -1).T + lo - mid) * sp
+    near = (np.linalg.norm(rel, axis=1) <= half).reshape(sub.shape)
+    cand = np.asarray(artery)[box] & ~sub & near
+    if not cand.any():
+        return None
+    pieces, _ = label_pieces(mask)
+    pa, pb = pieces[tuple(a)], pieces[tuple(b)]
+    if not pa or not pb or pa == pb:
+        return None
+    comps, n = ndimage.label(cand)
+    touch = ndimage.binary_dilation(sub, iterations=1)
+    keep = np.zeros(sub.shape, bool)
+    for c in range(1, n + 1):
+        comp = comps == c
+        ring = ndimage.binary_dilation(comp, iterations=1) & touch & sub
+        if {pa, pb} <= set(np.unique(pieces[box][ring])):
+            keep |= comp
+    if not keep.any():
+        return None
+    new = mask.copy()
+    new[box] |= keep
+    joined, _ = label_pieces(new)
+    if joined[tuple(a)] != joined[tuple(b)]:
+        return None
+    return new, int(keep.sum())
+
+
+EDGE_CORRECTION = 0.15  # voxels: a distance-transform radius reaches the first voxel outside the vessel
+
+
+def end_radius(mask, spacing, p, back_mm=(2.0, 8.0), corrected=True) -> float:
+    """The vessel's radius (mm) at end p: the median distance-transform radius of its centerline 2-8 mm
+    back from p (corrected: minus EDGE_CORRECTION voxels, the nominal radius of a grid-aligned tube that
+    fills the vessel and no more). Falls back to the radius at p when there is no centerline there."""
+    mask = np.asarray(mask) > 0
+    sp = np.asarray(spacing, float)
+    p = np.asarray(p)
+    half = np.ceil((back_mm[1] + 4.0) / sp).astype(int)
+    lo = np.maximum(p - half, 0)
+    hi = np.minimum(p + half + 1, mask.shape)
+    box = tuple(slice(int(l), int(h)) for l, h in zip(lo, hi))
+    sub = mask[box]
+    labels, _ = ndimage.label(sub)
+    own = labels == labels[tuple(p - lo)] if labels[tuple(p - lo)] else sub
+    dist = ndimage.distance_transform_edt(sub, sampling=sp)
+    pts = np.argwhere(centerline(own))
+    if len(pts):
+        d = np.linalg.norm((pts - (p - lo)) * sp, axis=1)
+        pts = pts[(d >= back_mm[0]) & (d <= back_mm[1])]
+    if not len(pts):
+        return _radius_at(mask, sp, p)
+    r = float(np.median(dist[tuple(pts.T)])) - (EDGE_CORRECTION * float(sp.mean()) if corrected else 0.0)
+    return max(r, float(sp.min()))
 
 
 def _radius_at(mask, sp, p) -> float:

@@ -140,6 +140,7 @@ class CaseSession:
         self.calls = self.errors = self.rollbacks = 0
         self.t0 = time.time()
         self.listener = listener  # called with every log entry as it happens (e.g. an AuditLog)
+        self._allowed = None if anatomy is None else ndimage.binary_dilation(anatomy.mask_of("artery"))
         self.vessel_hu = None
         if self.image is not None and self.original.any():
             labels, _ = label_pieces(self.original)
@@ -257,8 +258,10 @@ class CaseSession:
             refused = self._unsure_gap_refusal(finding, f, a, b, path)
             if refused:
                 return {"error": refused}
+        width = {}
         if path == "straight":
-            new, added = bridge(self.draft, self.sp, a, b)
+            allowed = None if self.anatomy is None else self._allowed | self.draft
+            new, added = bridge(self.draft, self.sp, a, b, allowed=allowed, info=width)
         else:
             art = self._artery_in_break(a, b)
             if art is None or not len(art):
@@ -279,8 +282,12 @@ class CaseSession:
         self.draft = new
         self.edited_since_check = True
         self.pending.append({"finding": f.kind, "location_vox": f.location_vox, "done": f"bridged ({path})",
-                             "voxels_added": added, "reason": reason})
-        return {"ok": True, "voxels_added": added, "note": "draft changed; run check_draft before finishing"}
+                             "voxels_added": added, "reason": reason, **({"width": width} if width else {})})
+        out = {"ok": True, "voxels_added": added, "note": "draft changed; run check_draft before finishing"}
+        if width.get("thin"):
+            out["warnings"] = [f"the straight bridge is thinner than the vessel ({width['bridge_radius_mm']} vs "
+                               f"{width['target_radius_mm']} mm radius): {width['width']}; the anatomy path may fit better"]
+        return out
 
     def _draft_delete(self, finding, reason):
         f = self.findings[finding]

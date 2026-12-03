@@ -48,6 +48,11 @@ def run(ct: Path, out: Path, device: str) -> None:
                "--ml", "-ta", task, "-d", device, "-q"]
         t = time.time()
         result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0 and device != "cpu" and "out of memory" in result.stderr:
+            # A shared GPU can be full: run this task on the CPU instead of giving up.
+            print(f"    {task}: GPU out of memory, retrying on the CPU", flush=True)
+            cmd[cmd.index("-d") + 1] = "cpu"
+            result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"{task} failed on {ct}:\n{result.stderr[-2000:]}")
         print(f"    {task}: {time.time() - t:.0f} s", flush=True)

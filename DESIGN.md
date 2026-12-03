@@ -160,7 +160,11 @@ ends tagged where a possible occlusion is left open, segments named by anatomy, 
 `.vtp`. The pipeline gained a third status, *partial* (go on, with a stated limit). Then the **CFD surface**
 (`conductor/core/surface.py`, `MeshStage`): a closed surface with each open end cut flat across the vessel
 and written as its own named STL (wall, inlet, outlet_<artery>), bridged faces marked, ends at a possible
-occlusion left closed, and a gate on closed / manifold / no loops / one flat cap per end / volume. Next in
+occlusion left closed, and a gate on closed / manifold / no loops / one flat cap per end / volume. The trees
+also showed straight bridges 0.55 mm too thin; bridges now take the width behind the tip, widen inside the
+anatomy artery, and follow the anatomy map's artery where it joins the ends (bridged radius +0.00 mm on hard
+set 5, v2 seed 12 and hard set 7; README "Bridge width"). Still open: QC reads 2–3 occlusions per hard set as
+gaps (filled by *repair everything*, caught by the agent); qwen3:8b not yet re-run on hard set 7. Next in
 Phase 3: flow extensions and the volume mesh (needs the open decisions below), VMTK centerlines as an option.
 
 ## Open decisions
