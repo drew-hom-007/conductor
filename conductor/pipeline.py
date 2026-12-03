@@ -1,6 +1,6 @@
 """The fixed workflow: stages in order, a gate after each, the agent only where a gate sends it.
 
-    case -> QC -> repair (standard, or the agent for unsure findings) -> centerline tree -> ...
+    case -> QC -> repair (standard, or the agent for unsure findings) -> centerline tree -> CFD surface -> ...
 
 Every stage returns a StageResult with one status:
   "pass"    : the gate is met, go on;
@@ -10,8 +10,8 @@ Every stage returns a StageResult with one status:
 A stage that needs judgment calls the agent itself (the repair stage does, for unsure findings); the
 agent's moves are re-checked by QC inside the CaseSession, so the critic is code, not another model.
 
-Stages so far: QCStage, RepairStage, CenterlineStage. Scan check, segmentation, mesh and measurement
-are the next ones (see DESIGN.md); each plugs in the same way.
+Stages so far: QCStage, RepairStage, CenterlineStage, MeshStage (the CFD surface). Scan check,
+segmentation, the volume mesh and measurement are the next ones (see DESIGN.md); each plugs in the same way.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from conductor.core.anatomy import AnatomyMap
 from conductor.core.centerline_tree import OCCLUSION_END, CenterlineTree, extract_tree
 from conductor.core.qc import QCReport, check_mask
 from conductor.core.repair import repair_and_verify
+from conductor.core.surface import CLOSED_END, Surface, build_surface, region_mask
 from conductor.profile import Profile, load_profile
 
 PASS, PARTIAL, REFUSE = "pass", "partial", "refuse"
@@ -64,6 +65,7 @@ class Context:
     record: dict = field(default_factory=dict)  # the repair record written next to the output
     decision: str = ""  # "standard" | "repaired" | "needs_person" | "possible_occlusion"
     tree: CenterlineTree | None = None
+    surface: Surface | None = None
 
     @property
     def use_anatomy(self) -> bool:
@@ -217,6 +219,74 @@ class CenterlineStage:
                            outputs=outputs)
 
 
+class MeshStage:
+    """CFD-ready surface (core.surface): one closed surface, flat named ends (inlet, outlets), bridged faces marked.
+
+    Gate: refuse when the surface fails a check (not closed, not one simple tube tree, an open end without
+    exactly one flat cap, volume far from the mask's); partial when an end is left closed at a possible
+    occlusion or part of the vessel is left out (no flow may be assumed there); warnings for thin necks
+    that had to be widened (a thin join, a tight stenosis or a too-thin bridge: a person should look),
+    outlets moved back to reach a usable width, short ends, and how much of the wall was bridged.
+    """
+
+    name = "mesh"
+
+    def __init__(self, region: list[str] | None = None, **options):
+        self.region = list(region) if region else None  # anatomy-map arteries to mesh (default: the whole tree)
+        self.options = options  # passed to build_surface (inlet, grid_mm, sigma_mm, cut_mm, ...)
+
+    def run(self, ctx: Context) -> StageResult:
+        c = ctx.case
+        if ctx.tree is None or not ctx.tree.segments:
+            return StageResult(self.name, REFUSE, reasons=["no centerline tree to place the cuts"])
+        accepted = np.asarray(ctx.mask) > 0
+        added = accepted & ~(np.asarray(c.mask) > 0)
+        options = {**ctx.profile.mesh, **self.options}
+        tree = ctx.tree
+        try:
+            if self.region:
+                if c.anatomy is None:
+                    return StageResult(self.name, REFUSE, reasons=["a region needs an anatomy map"])
+                accepted = region_mask(accepted, c.anatomy, self.region)
+                stops = [n.vox for n in ctx.tree.nodes if n.tag == OCCLUSION_END]
+                tree = extract_tree(accepted, c.spacing, added=added & accepted, occlusions=stops,
+                                    anatomy=c.anatomy, affine=c.affine)
+            surf = build_surface(accepted, c.spacing, tree, affine=c.affine, added=added & accepted, **options)
+        except ValueError as e:
+            return StageResult(self.name, REFUSE, reasons=[str(e)])
+        ctx.surface = surf
+        k = surf.checks
+        outputs = {key: k[key] for key in ("closed", "loops", "triangles", "surface_ml", "vol_vs_mask", "open_ends",
+                                           "closed_ends", "left_out_ends", "neck_mm", "bridged_area_share")}
+        if self.region:
+            outputs["region"] = self.region
+        outputs["zones"] = {z: next((e.cap_d_mm for e in surf.ends if e.zone == z), None)
+                            for z in surf.zones().values() if z != "wall"}
+        if k["problems"]:
+            return StageResult(self.name, REFUSE, reasons=[f"surface check: {p}" for p in k["problems"]],
+                               outputs=outputs)
+        reasons = [f"{e.artery or 'vessel'} end left closed at a possible occlusion (no outlet there)"
+                   for e in surf.ends if e.kind == CLOSED_END]
+        if k["left_out_ml"] > 0:
+            reasons.append(f"{k['left_out_ml'] * 1000:.0f} mm3 of vessel not joined to the main tree left out "
+                           f"({k['left_out_ends']} ends)")
+        warnings = []
+        if k["neck_mm"]:
+            warnings.append(f"{k['neck_mm']} mm of path widened to {surf.settings['neck_radius_mm']} mm radius "
+                            "(thin join, tight stenosis or a too-thin bridge?)")
+        for e in surf.ends:
+            if e.moved_back_mm:
+                warnings.append(f"{e.zone}: cut moved back {e.moved_back_mm} mm to reach a usable width")
+            if e.short:
+                warnings.append(f"{e.zone}: the end's segment is short, cut nearer the tip than usual")
+        if k["dropped_ml"] > 0.01:
+            warnings.append(f"{k['dropped_ml'] * 1000:.0f} mm3 of surface fell off at the cuts and was left out")
+        if k["bridged_area_share"]:
+            warnings.append(f"{k['bridged_area_share']:.0%} of the wall lies in bridged vessel")
+        return StageResult(self.name, PARTIAL if reasons else PASS, reasons=reasons, warnings=warnings,
+                           outputs=outputs)
+
+
 @dataclass
 class PipelineResult:
     case_id: str
@@ -227,6 +297,7 @@ class PipelineResult:
     decision: str
     qc_report: QCReport | None = None
     tree: CenterlineTree | None = None
+    surface: Surface | None = None
 
     @property
     def reasons(self) -> list[str]:
@@ -260,4 +331,4 @@ class Pipeline:
             status = PARTIAL if any(r.status == PARTIAL for r in results) else PASS
         audit.write("end", status=status, decision=ctx.decision, reasons=[x for r in results for x in r.reasons])
         return PipelineResult(case.case_id, status, results, ctx.mask, ctx.record, ctx.decision, ctx.qc_report,
-                              ctx.tree)
+                              ctx.tree, ctx.surface)

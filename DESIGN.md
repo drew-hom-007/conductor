@@ -53,7 +53,7 @@
 | 4 Repair + verify | Bridge, delete, add from anatomy; never fill an occlusion; re-check | Draft passes QC | **Exists** |
 | 5 Agent | Handles unsure findings and failed gates through `CaseSession` | Critic accepts | **Exists** (qwen3:8b) |
 | 6 Centerline tree | Centerlines + radii, tagged per stretch | One tree, expected branches, plausible radii | New |
-| 7 Mesh | Smooth surface, flow extensions, volume mesh | Watertight, manifold, narrowest point vs element size, outlets | New |
+| 7 Mesh | Smooth surface with flat named ends (done: `MeshStage`); flow extensions, volume mesh (next) | Closed, manifold, no loops, one flat cap per open end, volume vs mask; partial at an open occlusion | **Surface exists** |
 | 8 Measure / report | Diameters, stenosis grade with uncertainty, calcium, flow markers; provenance; refusals | Measured only on gated vessels | New |
 
 ### Tools
@@ -157,17 +157,21 @@ fully fixed"); benchmark v2 faults and QC v4.4/v4.5 (short cut-offs and origin g
 set); and the first Phase 3 stage, **centerline trees** (`conductor/core/centerline_tree.py`,
 `CenterlineStage`): ordered centerlines with a radius per point, each point tagged measured or bridged, tree
 ends tagged where a possible occlusion is left open, segments named by anatomy, written as JSON and VTK
-`.vtp`. The pipeline gained a third status, *partial* (go on, with a stated limit). The trees showed straight
-bridges 0.55 mm too thin; bridges now take the width behind the tip, widen inside the anatomy artery, and
-follow the anatomy map's artery where it joins the ends (bridged radius +0.00 mm on hard set 5, v2 seed 12 and
-hard set 7; README "Bridge width"). Still open: QC reads 2–3 occlusions per hard set as gaps (filled by
-*repair everything*, caught by the agent); qwen3:8b not yet re-run on hard set 7. Next in Phase 3: VMTK
-centerlines as an option, then surfaces and the mesh (needs the open decisions below).
+`.vtp`. The pipeline gained a third status, *partial* (go on, with a stated limit). Then the **CFD surface**
+(`conductor/core/surface.py`, `MeshStage`): a closed surface with each open end cut flat across the vessel
+and written as its own named STL (wall, inlet, outlet_<artery>), bridged faces marked, ends at a possible
+occlusion left closed, and a gate on closed / manifold / no loops / one flat cap per end / volume. The trees
+also showed straight bridges 0.55 mm too thin; bridges now take the width behind the tip, widen inside the
+anatomy artery, and follow the anatomy map's artery where it joins the ends (bridged radius +0.00 mm on hard
+set 5, v2 seed 12 and hard set 7; README "Bridge width"). Still open: QC reads 2–3 occlusions per hard set as
+gaps (filled by *repair everything*, caught by the agent); qwen3:8b not yet re-run on hard set 7. Next in
+Phase 3: flow extensions and the volume mesh (needs the open decisions below), VMTK centerlines as an option.
 
 ## Open decisions
 
 1. Where boundary conditions come from (literature values, scaled by vessel size, measured flow).
-2. Mesh output formats.
+2. Mesh output formats. (Surface: binary STL per named face zone, the form ANSYS Fluent meshing and
+   OpenFOAM's snappyHexMesh read, plus a .vtp with FaceID for VMTK / SimVascular. Volume mesh: open.)
 3. What counts as ground truth for centerlines and meshes.
 4. How users run it (command line, 3D Slicer extension).
 5. Compute budget per case.
