@@ -186,3 +186,18 @@ def test_a_little_loop_at_an_end_does_not_stop_it_being_an_end():
     tree.segments.append(Segment(len(tree.segments), node, node, [p, p], [3.0, 3.0], ["measured"] * 2, 2.0, first.piece))
     s = build_surface(tube, ISO, tree)
     assert s.checks["open_ends"] == 2
+
+
+def test_a_bridge_narrower_than_the_vessel_scores_below_zero_and_a_wider_one_above():
+    from conductor.benchmark.case import AnswerKey
+    from conductor.workflow.mesh import score_surface
+
+    reference = straight_vessel(radius=4.0)
+    key = AnswerKey(case_id="t", seed=0, spacing=ISO, faults=[])
+    for radius, sign in ((3.0, -1), (5.0, +1)):
+        mask = straight_vessel(radius=radius)
+        added = np.zeros_like(mask)
+        added[40:60] = mask[40:60]
+        s = _surface(mask, added=added)
+        d = score_surface(s, reference, reference, key, np.eye(4))["bridged_wall_signed_mm"]
+        assert sign * d > 0.5, (radius, d)
