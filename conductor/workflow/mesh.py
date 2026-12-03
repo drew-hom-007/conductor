@@ -108,8 +108,10 @@ def score_surface(surf, reference, broken, key: AnswerKey, affine) -> dict:
     d = ndimage.map_coordinates(sdf, vox.T, order=1, mode="nearest")
     out = {"wall_dist_median_mm": round(float(np.median(np.abs(d[wall_v]))), 2),
            "wall_dist_p95_mm": round(float(np.percentile(np.abs(d[wall_v]), 95)), 2)}
+    # d > 0 inside the true vessel; report the opposite so that < 0 = the surface lies inside the true wall
+    # (narrower than the vessel), the same sign as the centerline's bridged radius error.
     bv = np.unique(surf.faces[surf.bridged & (surf.face_id == WALL)])
-    out["bridged_wall_signed_mm"] = round(float(np.median(d[bv])), 2) if len(bv) else None
+    out["bridged_wall_signed_mm"] = round(float(-np.median(d[bv])), 2) if len(bv) else None
     return out
 
 

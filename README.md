@@ -536,7 +536,7 @@ the reference wall, and on bridged faces the signed distance (below 0 = narrower
 | Gate: pass / refuse | 38 / 3 | 36 / 5 |
 | Closed, one piece, one flat cap per end (of those built) | 41 / 41 | 41 / 41 |
 | Wall vs the true wall: median, 95th percentile (case medians) | 0.10 mm, 0.35 mm | 0.10 mm, 0.35 mm |
-| Bridged wall vs the true wall | -0.04 mm (n=12) | -0.01 mm (n=16) |
+| Bridged wall vs the true wall (median of cases; sign corrected, see below) | +0.04 mm (n=12) | +0.01 mm (n=16) |
 | Volume vs the mask | 0.985 (0.969–1.009) | 0.984 (0.974–0.991) |
 | Cap flatness (worst) | 0.0006 mm | 0.0004 mm |
 
@@ -555,6 +555,31 @@ the reference wall, and on bridged faces the signed distance (below 0 = narrower
   against left subclavian, brachiocephalic trunk against left common carotid), plus cut failures where the
   arch tree's ends are crowded (14) and non-manifold spots (4). Separating touching vessels is a repair the
   agent does not have yet; until then, mesh one region at a time.
+
+**With the bridge fix** (hard set 5 re-run on the VM: same QC findings, repairs redone with the map path,
+same surface settings). A median over cases hides single bad bridges, so the count of cases whose bridged
+wall is more than 0.25 mm off the true wall is shown too:
+
+| Common carotid surfaces, right + left | Scripted agent: before | Scripted agent: **after** | Repair everything: before | Repair everything: **after** |
+|---|---|---|---|---|
+| Built / pass / refuse | 82 / 74 / 8 | 82 / 74 / 8 | 104 / 93 / 11 | 104 / **94 / 10** |
+| Bridged wall vs true wall (median of cases) | +0.04, +0.01 mm | +0.04, +0.03 mm | −0.09, +0.03 mm | +0.04, +0.04 mm |
+| Cases with a bridge > 0.25 mm **too narrow** | 5 | **1** | 11 | **0** |
+| Cases with a bridge > 0.25 mm too wide | 0 | 0 | 4 | 3 |
+| Left-side surfaces with a widened neck | 1 | 0 | 3 | **0** |
+
+- The old thin bridges made the surface **0.3–0.8 mm too narrow** at the bridge on 16 surfaces (up to 2.0 mm
+  on one, where a 19 mm neck had to be widened); after the fix none in *repair everything* and one in the
+  agent route.
+  That one (case_028) is the straight fallback, where the anatomy map doesn't join the two ends.
+- One surface that was refused (case_008, left: an outlet cut crossed the vessel twice, next to a thin bridge
+  widened into a 17 mm neck) now passes.
+- The 3 "too wide" cases after the fix are the 3 occlusions *repair everything* filled (QC read them as
+  gaps): the surface carries flow through vessel that is blocked. The agent route filled none.
+- The right-side necks (11–12 in every column) are at the bottom of the region, not at bridges.
+- **Sign fix:** the surface scorer reported the bridged distance with the wrong sign (a bridge narrower than
+  the vessel came out positive). Fixed in `score_surface`, with a test; the first-results table above is
+  corrected.
 
 ## Install (development)
 
