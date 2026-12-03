@@ -157,7 +157,11 @@ fully fixed"); benchmark v2 faults and QC v4.4/v4.5 (short cut-offs and origin g
 set); and the first Phase 3 stage, **centerline trees** (`conductor/core/centerline_tree.py`,
 `CenterlineStage`): ordered centerlines with a radius per point, each point tagged measured or bridged, tree
 ends tagged where a possible occlusion is left open, segments named by anatomy, written as JSON and VTK
-`.vtp`. The pipeline gained a third status, *partial* (go on, with a stated limit). Next in Phase 3: VMTK
+`.vtp`. The pipeline gained a third status, *partial* (go on, with a stated limit). The trees showed straight
+bridges 0.55 mm too thin; bridges now take the width behind the tip, widen inside the anatomy artery, and
+follow the anatomy map's artery where it joins the ends (bridged radius +0.00 mm on hard set 5, v2 seed 12 and
+hard set 7; README "Bridge width"). Still open: QC reads 2–3 occlusions per hard set as gaps (filled by
+*repair everything*, caught by the agent); qwen3:8b not yet re-run on hard set 7. Next in Phase 3: VMTK
 centerlines as an option, then surfaces and the mesh (needs the open decisions below).
 
 ## Open decisions

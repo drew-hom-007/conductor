@@ -370,8 +370,9 @@ machine (same TotalSegmentator 2.18.0, same Ollama 0.40.16 and qwen3:8b build as
 
 ### Repairs (step 4, tools only, no AI yet)
 
-`run_repair.py` applies each finding: delete strays, bridge gaps (a tube between the two tips, as wide
-as the narrower end), add a missing artery from the anatomy map, and **never fill a possible occlusion**
+`run_repair.py` applies each finding: delete strays, bridge gaps (along the anatomy map's artery where it
+joins the two ends, otherwise a straight tube as wide as the vessel, see [Bridge width](#bridge-width-phase-3)),
+add a missing artery from the anatomy map, and **never fill a possible occlusion**
 ("needs a clinician"). It then re-runs QC on the result. Scored against the clean mask, with the occluded
 stretch left out of the target (a correct repair leaves it open):
 
@@ -451,12 +452,45 @@ it, and how much of a removed branch is back.
   true vessel** (double gaps on hard set 5, origin gaps on seed 9), a 12–18% false narrowing on a 3–4.5 mm
   carotid radius: exactly the kind of error that distorts CFD. Bridges along the anatomy artery and branches
   added from the anatomy map match the vessel (±0.00 mm). Cause: a straight bridge takes the radius at the
-  very tip of each end, where the cut vessel tapers. Fixing it changes repair results, so it is the next fix,
-  checked on a fresh set.
+  very tip of each end, where the cut vessel tapers. **Fixed since** (next section): now +0.00 mm.
 - Radius error elsewhere is 0.00 because benchmark masks equal the reference outside the faults; it becomes
   informative on real model outputs.
 - The `.vtp` files were read back with VTK (VMTK's environment): points, lines, `Radius`, `Bridged`,
   `SegmentId` and `Piece` all as written, in scanner mm.
+
+### Bridge width (Phase 3)
+
+Thin bridges were fixed in three steps, each scored with the centerline tree:
+
+1. **Measure the width behind the tip**, not at it: the radius 2–8 mm back from each end (where the cut
+   vessel no longer tapers), with a small correction for how the distance map underestimates.
+2. **Widen until the bridge is as wide as that radius**, measured on the bridge's own centerline (a diagonal
+   tube loses width when drawn in voxels), but only inside the anatomy map's artery (slightly dilated) or
+   the mask, so widening can't spill into other tissue.
+3. **Map path:** where the anatomy map's artery joins the two ends, fill that artery between them instead of
+   drawing a straight tube. It follows the vessel's real shape through bends and at branch origins. The
+   straight bridge (steps 1–2) is the fallback where the map doesn't join the ends. The agent's
+   `draft_bridge` uses the same code.
+
+Same QC findings in each column, so only the bridging differs:
+
+| | Hard set 5: before | Hard set 5: **map path** | v2 seed 11: straight, steps 1–2 | v2 seed 12 (fresh): **map path** | Hard set 7 (fresh): straight, steps 1–2 | Hard set 7: **map path** |
+|---|---|---|---|---|---|---|
+| Repair everything: right | 46 | **49** | 47 | **49** | 49 | **49** |
+| Added outside the true vessel | 503 mm³ (4 cases > 50) | **0 mm³** | 776 mm³ (3 cases) | **273 mm³ (0 cases)** | 567 mm³ (2 cases) | **172 mm³ (1 case)** |
+| Bridged radius vs true vessel (median, worst variant) | −0.55 mm | **+0.00 mm** | −0.75 mm (origin gaps) | **+0.00 mm** | −0.09 mm | **+0.00 mm** |
+| Scripted agent: right / to a person | 41 / 11 | 41 / 11 | – | – | 43 / 9 | 43 / 9 |
+| Scripted agent: added outside | 3 mm³ | 40 mm³ | – | – | 54 mm³ | 51 mm³ |
+
+- The bridges are now as wide as the vessel on every variant, and spill outside it drops sharply. Which cases
+  come out right barely changes (the gain is in the shape, which is what CFD needs).
+- Occlusions filled are unchanged (3 on hard set 5, 2 on hard set 7, all in *repair everything*): QC read
+  those occlusions as gaps, so this is a QC problem, not a bridge one. The agent route filled none.
+- qwen3:8b was not re-run on hard set 7: the shared GPU was saturated by other jobs and the run timed out
+  after 18 of 52 cases (deleted as unfinished). To be re-run when the GPU is quiet.
+- **Caveat:** the public anatomy maps here are close to the reference labels (the scans are in
+  TotalSegmentator's training data), so the map path looks near perfect. On real model outputs the map will
+  match the vessel less well, and the straight fallback will be used more.
 
 ## Install (development)
 
