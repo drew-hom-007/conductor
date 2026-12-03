@@ -114,3 +114,15 @@ def test_conductor_case_runs_the_whole_pipeline_on_one_folder(tmp_path, capsys):
     record = json.loads((out / "record.json").read_text())
     assert record["status"] == "pass" and record["qc"]["findings"]
     assert (out / "audit.jsonl").read_text().count("\n") >= 4
+
+
+def test_the_standard_route_refuses_a_half_dark_gap_instead_of_bridging_it():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[46:54] = False
+    ct = ct_like(ref)
+    gap = ref & ~broken
+    ct[gap] = 40 + (ct[gap] - 40) * 0.5
+    r = Pipeline([QCStage(), RepairStage()], BARE).run(Case("c", broken, ISO, ct=ct))
+    assert r.status == REFUSE and count_pieces(r.mask) == 2
+    assert any("queued" in x for x in r.reasons)

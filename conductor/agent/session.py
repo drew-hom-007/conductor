@@ -32,6 +32,8 @@ from scipy import ndimage
 
 from conductor.core.anatomy import AnatomyMap
 from conductor.core.connectivity import label_pieces
+from conductor.core.ct_path import binned_ratios as _binned_ratios
+from conductor.core.ct_path import line_points, vessel_hu
 from conductor.core.qc import Finding, QCReport, check_mask
 from conductor.core.repair import add_structure, bridge, remove_piece
 
@@ -141,11 +143,7 @@ class CaseSession:
         self.t0 = time.time()
         self.listener = listener  # called with every log entry as it happens (e.g. an AuditLog)
         self._allowed = None if anatomy is None else ndimage.binary_dilation(anatomy.mask_of("artery"))
-        self.vessel_hu = None
-        if self.image is not None and self.original.any():
-            labels, _ = label_pieces(self.original)
-            main = int(np.argmax(np.bincount(labels.ravel())[1:])) + 1
-            self.vessel_hu = float(np.median(self.image[labels == main]))
+        self.vessel_hu = vessel_hu(self.original, self.image)
 
     # --- dispatch ----------------------------------------------------------------------------------
 
@@ -432,10 +430,7 @@ class CaseSession:
         return pts[(along >= 0) & (along <= length)]
 
     def _line_points(self, a, b):
-        length = float(np.linalg.norm((b - a) * self.sp))
-        t = np.linspace(0.0, 1.0, max(int(np.ceil(length / 0.5)) + 1, 2))
-        vox = np.unique(np.round(a + t[:, None] * (b - a)).astype(int), axis=0)
-        return vox[~self.draft[tuple(vox.T)]]
+        return line_points(self.draft, self.sp, a, b)
 
     def _ball(self, center, mm):
         c = np.asarray(center, float)
@@ -448,26 +443,6 @@ class CaseSession:
         out[box] = (np.linalg.norm(pts, axis=1) <= mm).reshape(self.original[box].shape)
         return out
 
-
-def _binned_ratios(pts, a, b, sp, image, ref, bin_mm=2.0, min_samples=3):
-    """Median CT / ref of the points, in bins of `bin_mm` along the a -> b direction.
-
-    "darkest" only counts bins with at least `min_samples` points (when any bin has that many): a bin
-    with one or two voxels is mostly noise. A straight line has few points per bin, so it uses them all.
-    """
-    if not len(pts) or not ref:
-        return None
-    axis = (b - a) * sp
-    length = float(np.linalg.norm(axis))
-    along = ((pts - a) * sp) @ (axis / max(length, 1e-9))
-    bins = np.floor(along / bin_mm).astype(int)
-    vals = image[tuple(pts.T)] / ref
-    keys = np.unique(bins)
-    ratios = [round(float(np.median(vals[bins == k])), 2) for k in keys]
-    counts = [int((bins == k).sum()) for k in keys]
-    solid = [r for r, n in zip(ratios, counts) if n >= min_samples] or ratios
-    return {"ratios": ratios, "samples_per_bin": counts, "median": round(float(np.median(vals)), 2),
-            "darkest": min(solid), "samples": int(len(pts))}
 
 
 def _near_key(f: Finding):
