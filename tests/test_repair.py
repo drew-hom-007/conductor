@@ -168,3 +168,47 @@ def test_with_an_anatomy_map_a_gap_on_a_bend_is_filled_along_the_artery():
     assert [a["done"] for a in log.actions] == ["bridged (anatomy)"]
     removed = bend & ~broken
     assert (repaired & removed).sum() >= 0.95 * removed.sum() and not (repaired & ~bend).any()
+
+
+def _half_dark_gap(dim):
+    """A gap whose CT is darkened to `dim` of the vessel's contrast: QC calls it an unsure gap."""
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[46:54] = False
+    ct = ct_like(ref)
+    gap = ref & ~broken
+    ct[gap] = 40 + (ct[gap] - 40) * dim
+    return ref, broken, ct
+
+
+def test_an_unsure_half_dark_gap_is_not_bridged_by_the_standard_repair_but_queued():
+    for dim in (0.45, 0.55):  # 0.52x and 0.61x the vessel: what a faint occlusion looks like
+        ref, broken, ct = _half_dark_gap(dim)
+        [f] = check_mask(broken, ISO, image=ct).findings
+        assert f.kind == "gap" and not f.sure
+        repaired, log = repair_and_verify(broken, ISO, [f], image=ct)
+        assert np.array_equal(repaired, broken)
+        done = log.actions[0]["done"]
+        assert "queued" in done and "in between" in done
+        assert "occlusion" not in done  # counted as left for a person, not as sent to a clinician
+        assert log.actions[0]["ct_profile"]["median"] < 0.7
+
+
+def test_an_unsure_but_clearly_bright_gap_is_still_bridged():
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[30:62] = False  # long: unsure ("a straight bridge may cut a corner"), but the CT is bright
+    ct = ct_like(ref)
+    [f] = check_mask(broken, ISO, image=ct).findings
+    assert f.kind == "gap" and not f.sure
+    repaired, log = repair_and_verify(broken, ISO, [f], image=ct)
+    assert log.actions[0]["done"] == "bridged (straight)" and log.actions[0]["ct_profile"]["median"] >= 0.7
+    assert count_pieces(repaired) == 1
+
+
+def test_without_a_ct_an_unsure_gap_is_queued():
+    ref, broken, ct = _half_dark_gap(1.0)
+    [f] = check_mask(broken, ISO).findings  # no CT: a gap and an occlusion can't be told apart
+    assert not f.sure
+    repaired, log = repair_and_verify(broken, ISO, [f])
+    assert np.array_equal(repaired, broken) and "queued" in log.actions[0]["done"]
