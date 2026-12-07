@@ -163,8 +163,10 @@ and written as its own named STL (wall, inlet, outlet_<artery>), bridged faces m
 occlusion left closed, and a gate on closed / manifold / no loops / one flat cap per end / volume. The trees
 also showed straight bridges 0.55 mm too thin; bridges now take the width behind the tip, widen inside the
 anatomy artery, and follow the anatomy map's artery where it joins the ends (bridged radius +0.00 mm on hard
-set 5, v2 seed 12 and hard set 7; README "Bridge width"). Still open: QC reads 2–3 occlusions per hard set as
-gaps (filled by *repair everything*, caught by the agent); qwen3:8b not yet re-run on hard set 7. Next in
+set 5, v2 seed 12 and hard set 7; README "Bridge width"). QC still reads 2–4 occlusions per hard set as
+gaps, but no route bridges them any more: an unsure gap is bridged only along a clearly bright path, in
+the standard repair as in the agent (0 occlusions filled on hard sets 5, 7 and fresh 8; README "Half-dark
+gaps"). Next in
 Phase 3: flow extensions and the volume mesh (needs the open decisions below), VMTK centerlines as an option.
 
 ## Open decisions
