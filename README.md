@@ -515,15 +515,17 @@ fresh, built and run once):
 | Real gaps left for a person (the cost) | 2 | 2 | **0** |
 | Added outside the true vessel | 0 mm³ | 172 → 47 mm³ | 64 mm³ (no case > 50) |
 | Scripted agent: right / to a person | 41 / 11 (unchanged) | 43 / 9 (unchanged) | 43 / 9 |
+| qwen3:8b: right / to a person | – (not re-run) | **48 / 4**, 0 filled | 45 / 6 (+1 not fully fixed), 0 filled |
 
-- **Neither repair everything nor the scripted agent filled an occlusion on any of the three sets.** On the fresh set the 4 cases left for a person
+- **No route filled an occlusion on any set it ran on** (qwen3:8b on hard sets 7 and 8 too). On the fresh set the 4 cases left for a person
   are exactly the 4 occlusions QC called gaps; every real gap was still bridged.
 - The cost on the dev sets is 4 real gaps sent to a person, the safe direction. In 3 of them the CT along the
   anatomy path is bright overall (median 0.88–0.91x) but one 2 mm stretch dips to 0.40–0.49x, probably where
   the map's artery runs partly outside the lumen; in the 4th (a 19 mm gap, no map fill) the straight line
   leaves the curving vessel.
 - *Repair everything* now also beats the scripted agent on right cases (48 vs 43 on the fresh set): the agent
-  sends more long gaps to a person.
+  sends more long gaps to a person. qwen3:8b sits in between on the fresh set (45) and ties on hard set 7 (48),
+  but it is slow on the shared GPU: almost 8 hours overnight for hard set 8's 52 cases.
 - Centerlines on hard set 8: no tree runs through an occlusion (13 of 13 stop; 9 tagged, the other 4 are
   the ones QC called gaps, sent to a person).
 
