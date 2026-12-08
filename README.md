@@ -529,6 +529,36 @@ fresh, built and run once):
 - Centerlines on hard set 8: no tree runs through an occlusion (13 of 13 stop; 9 tagged, the other 4 are
   the ones QC called gaps, sent to a person).
 
+**Second fresh check: hard set 9** (seed 9, built and run once with the same code, main 3d192bb):
+
+| Hard set 9 (52 cases) | Right | Left for a person | Occlusions filled | Added outside the true vessel |
+|---|---|---|---|---|
+| Repair everything | **48** | 4 | **0** | 0 mm³ |
+| Scripted agent | 44 | 8 | 0 | 0 mm³ |
+| Sure-only | 26 | 26 | 0 | 0 mm³ |
+| qwen3:8b | **49** | 3 | 0 | 20 mm³ (no case > 50) |
+
+- QC called 2 of the 13 occlusions gaps; the brightness rule sent both to a person (CT along the anatomy
+  path 0.50x and 0.52x the vessel). No route filled an occlusion.
+- The cost shows up on a fresh set too: 2 real long gaps (15.5 and 18.5 mm) went to a person. Both are
+  bright overall (median 0.89x and 0.93x) but have one dark 2 mm stretch (0.40x and 0.26x), the same
+  pattern as 3 of the 4 lost on the dev sets. Checking the CT only along the middle of the bridge is the
+  next thing to try (develop on hard sets 5 and 7, then a fresh set).
+- **qwen3:8b found that fix on its own:** on both of those long gaps it also checked the straight line
+  between the ends, found it clearly bright (median 1.12x and 1.07x, no dark stretch), and bridged it
+  straight. That puts it ahead on this set (49 vs 48), even though it sent one real gap to a person that
+  *repair everything* bridged (case_005: it read a dark 2 mm stretch, 0.27x, at the very end of the path).
+  The standard repair only checks the path it is about to use; trying the straight line when the anatomy
+  path has a dark stretch is a rule to add.
+- qwen3:8b with the GPU free: 13 minutes for all 52 cases (26 reached the agent, about 27 s each; 94 model
+  calls, 65k tokens in, 53k out; about 10 GB of GPU memory). The 8 hours on hard set 8 was the shared GPU.
+- Centerlines (repair everything, scripted agent and qwen3:8b alike): no tree runs through an occlusion
+  (13 of 13 stop; 11 tagged, the other 2 are the ones QC called gaps). Bridged radius +0.00 mm on every
+  fault type.
+- CFD surfaces (both common carotids, *repair everything* and the scripted agent): every surface closed;
+  0 of 62 bridged surfaces more than 0.25 mm too narrow or too wide; every refusal is an occlusion left
+  closed (only one open end).
+
 ### CFD surfaces (Phase 3, second stage)
 
 `conductor mesh <bench> <run> --repaired <folder> [--region <artery,...>]` (and the last stage of
@@ -615,6 +645,20 @@ wall is more than 0.25 mm off the true wall is shown too:
 - **Sign fix:** the surface scorer reported the bridged distance with the wrong sign (a bridge narrower than
   the vessel came out positive). Fixed in `score_surface`, with a test; the first-results table above is
   corrected.
+
+**On the fresh hard set 8** (repairs from the half-dark gaps rule, both common carotids, three routes, scorer
+with the sign fixed):
+
+| Hard set 8 surfaces, right + left | Repair everything | Scripted agent | qwen3:8b |
+|---|---|---|---|
+| Built / pass / refuse | 96 / 87 / 9 | 86 / 78 / 8 | 92 / 83 / 9 |
+| Bridged wall vs true wall (median of cases) | +0.04, +0.01 mm | +0.02, +0.02 mm | +0.04, +0.03 mm |
+| Cases with a bridge > 0.25 mm **too narrow** | **0** | **0** | **0** |
+| Cases with a bridge > 0.25 mm too wide | 1 | 1 | 1 |
+
+- Every surface is closed. Every refusal but one is an occlusion left closed (only one open end, so no
+  outlet); the other (case_042, right) has no flat cap at either end.
+- The one too-wide bridge (case_026, left, +0.47 mm) is the same in all three routes.
 
 ## Install (development)
 
