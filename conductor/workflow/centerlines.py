@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from conductor.audit import AuditLog
-from conductor.benchmark.case import AnswerKey
+from conductor.benchmark.case import AnswerKey, true_reference
 from conductor.benchmark.centerline_score import reference_tree, score_tree
 from conductor.core.centerline_tree import write_vtp
 from conductor.core.qc import QCReport
@@ -56,7 +56,7 @@ def run_centerlines(bench: Path, run: str, repaired: str = "repaired") -> None:
         if cid in manifest and (keys / f"{cid}.json").exists():
             key = AnswerKey.from_json((keys / f"{cid}.json").read_text())
             subject = manifest[cid]["subject"]
-            reference = load_nifti(keys / "references" / f"{subject}.nii.gz").data > 0
+            reference = true_reference(load_nifti(keys / "references" / f"{subject}.nii.gz").data, key)
             ref, occluded, removed = reference_tree(reference, case.mask > 0, key)
             s = score_tree(ctx.tree, ref, key, occluded, removed)
             row.update({k: s[k] for k in ("recall", "precision", "radius_error_mm", "bridged_radius_error_mm",
