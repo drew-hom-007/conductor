@@ -12,7 +12,7 @@
 | Output | (1) Centerline tree with radii; each stretch tagged *measured* / *bridged* / *stopped at a possible occlusion*. (2) CFD-ready surface + volume mesh. Plus measurements, or a refusal with reasons |
 | Anatomy | Aortic arch, supra-aortic branches, both carotids to the skull base |
 | Automation | Fully automatic. Unsure cases go to an agent loop; what can't be settled is refused, not guessed |
-| Models | Local only (Ollama). No paid or cloud LLM APIs; no case data leaves the machine |
+| Models | Local only (Ollama). No paid or cloud LLM APIs; no case data leaves the machine. No models from Chinese developers: an allowlist in code (`APPROVED_LOCAL_MODELS`), currently Inkling 2 Mini |
 | Data | Public datasets only |
 
 **Non-goals (for now):** solid organs; clinical use (research use only); a VLM in the core; a risk score
@@ -51,7 +51,7 @@
 | 2 Segment | Ensemble of independent segmenters (e.g. TotalSegmentator + an nnU-Net trained on public data); disagreement map | Expected arteries covered; disagreement located | New |
 | 3 QC | Typed findings with doubts: gap vs possible occlusion (from the CT), stray, missing branch, (side swap) | – | **Exists** (CCAs) |
 | 4 Repair + verify | Bridge, delete, add from anatomy; never fill an occlusion; re-check | Draft passes QC | **Exists** |
-| 5 Agent | Handles unsure findings and failed gates through `CaseSession` | Critic accepts | **Exists** (qwen3:8b) |
+| 5 Agent | Handles unsure findings and failed gates through `CaseSession` | Critic accepts | **Exists** (measured with qwen3:8b; moving to Inkling 2 Mini) |
 | 6 Centerline tree | Centerlines + radii, tagged per stretch | One tree, expected branches, plausible radii | New |
 | 7 Mesh | Smooth surface with flat named ends (done: `MeshStage`); flow extensions, volume mesh (next) | Closed, manifold, no loops, one flat cap per open end, volume vs mask; partial at an open occlusion | **Surface exists** |
 | 8 Measure / report | Diameters, stenosis grade with uncertainty, calcium, flow markers; provenance; refusals | Measured only on gated vessels | New |
@@ -64,7 +64,7 @@
 
 ### Agent and critic
 
-- One local LLM (qwen3, 8B or larger) via Ollama, structured (JSON-schema) outputs, temperature 0.
+- One local LLM via Ollama, from the approved list (Inkling 2 Mini since December 2026; qwen3:8b before, now not allowed), structured (JSON-schema) outputs, temperature 0.
 - Called only when a finding is unsure or a gate fails. Bounded call budget.
 - The **critic** is code: QC + gates re-check every edit. The agent's own summary is never trusted for what happened; the session's action log is.
 

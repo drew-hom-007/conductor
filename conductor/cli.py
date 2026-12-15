@@ -2,7 +2,7 @@
 
     conductor qc     <bench> <run> [--anatomy] [--profile carotid_cca]
     conductor repair <bench> <run> [--sure-only]
-    conductor agent  <bench> <run> [--agent scripted | --model qwen3:8b [--base-url URL]] [--limit N] [--resume]
+    conductor agent  <bench> <run> [--agent scripted | --model [inkling-2-mini] [--base-url URL]] [--limit N] [--resume]
     conductor score  <bench> <run>
     conductor centerlines <bench> <run> [--repaired repaired_agent_scripted]
     conductor mesh   <bench> <run> [--repaired repaired_agent_scripted] [--region common_carotid_artery_right]
@@ -11,7 +11,7 @@
 
 `case` runs the whole pipeline on one case folder (mask.nii.gz, ct.nii.gz, optional anatomy/) and writes
 repaired.nii.gz, centerlines.json, centerlines.vtp, surface/ (CFD STLs), record.json and audit.jsonl. Models run locally through Ollama by default
-(--base-url http://localhost:11434).
+(--base-url http://localhost:11434), and only approved ones (conductor.agent.model.APPROVED_LOCAL_MODELS).
 """
 
 from __future__ import annotations
@@ -24,9 +24,11 @@ from pathlib import Path
 def _agent(args):
     """(name, agent function) from --agent / --model, or (name, None) for standard repairs only."""
     if getattr(args, "model", None):
-        from conductor.agent.model import OLLAMA_URL, make_client, model_agent
+        from conductor.agent.model import OLLAMA_URL, check_local_model, make_client, model_agent
 
         base = args.base_url or OLLAMA_URL
+        if base != "claude" and (why := check_local_model(args.model)):
+            sys.exit(why)
         client = make_client(None if base == "claude" else base)
         name = args.model.replace(":", "-").replace("/", "-")
         return name, (lambda s: model_agent(s, client, args.model))
@@ -42,7 +44,8 @@ def _agent(args):
 def _add_agent_options(p):
     g = p.add_mutually_exclusive_group()
     g.add_argument("--agent", help="a built-in agent (scripted)")
-    g.add_argument("--model", help="a tool-using model, e.g. qwen3:8b (local Ollama by default)")
+    g.add_argument("--model", nargs="?", const="inkling-2-mini",
+                   help="a tool-using model (default inkling-2-mini; local Ollama, approved models only)")
     p.add_argument("--base-url", help="model server (default: local Ollama)")
 
 
