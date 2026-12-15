@@ -19,6 +19,21 @@ from conductor.agent.session import TOOLS, CaseSession
 
 OLLAMA_URL = "http://localhost:11434"
 
+# Local models the lab has approved. Lab policy: no models from Chinese developers (Qwen, DeepSeek, GLM,
+# Kimi, ...), so this is an allowlist rather than a blocklist: a fine-tune of a blocked model can carry any
+# name. Only official Ollama library names are listed; community re-uploads ("user/model") are refused.
+APPROVED_LOCAL_MODELS = ("inkling-2-mini",)  # Thinking Machines (US), Apache 2.0
+DEFAULT_MODEL = "inkling-2-mini"
+
+
+def check_local_model(model: str) -> str | None:
+    """None if `model` (an Ollama name, with or without a :tag) is approved, else the reason it is not."""
+    if model.split(":", 1)[0].lower() in APPROVED_LOCAL_MODELS:
+        return None
+    return (f"model {model!r} is not on the approved list ({', '.join(APPROVED_LOCAL_MODELS)}). Lab policy: "
+            "no models from Chinese developers, and official Ollama library models only. To approve another "
+            "model, add it to APPROVED_LOCAL_MODELS in conductor/agent/model.py.")
+
 SYSTEM = """You review automatic quality-control (QC) findings on a CT angiography vessel mask (the \
 common carotid arteries and the aortic arch branches). QC found problems; some it is unsure about. Your job: \
 look at the evidence with the tools, fix what is clearly fixable on the draft, and finish with one decision.
