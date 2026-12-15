@@ -401,3 +401,23 @@ def test_tool_schemas_are_strict_and_long_text_is_refused():
     s = session_for(ref, ct_like(ref))
     assert "too long" in s.call("finish", {"decision": "repaired", "summary": "x" * 1001})["error"]
     assert "unknown argument" in s.call("check_draft", {"verbose": True})["error"]
+
+
+def test_only_approved_local_models_are_allowed():
+    from conductor.agent.model import DEFAULT_MODEL, check_local_model
+
+    assert check_local_model(DEFAULT_MODEL) is None
+    assert check_local_model("inkling-2-mini:26b-a5b") is None  # any official tag
+    for name in ("qwen3:8b", "deepseek-r1:8b", "glm4", "nikspence/inkling-2-mini:q4_k_m", "my-finetune"):
+        assert "approved" in check_local_model(name)
+
+
+def test_the_cli_refuses_an_unapproved_model_before_any_model_call():
+    import pytest
+
+    from conductor.cli import _agent, build_parser
+
+    args = build_parser().parse_args(["agent", "bench", "run", "--model", "qwen3:8b"])
+    with pytest.raises(SystemExit, match="not on the approved list"):
+        _agent(args)
+    assert build_parser().parse_args(["agent", "bench", "run", "--model"]).model == "inkling-2-mini"

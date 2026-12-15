@@ -269,16 +269,23 @@ about 6 tool calls per case, with no tool errors. Note that the hard set was use
 (one fix: the darkest-stretch reading ignored stretches of 1–2 rim voxels, which read dark and queued
 clearly bright gaps), so the final comparison needs another fresh hard set.
 
-### A local AI model as the agent (qwen3:8b)
+### A local AI model as the agent
 
 `conductor.agent.model.model_agent` lets a tool-using language model drive the same `CaseSession`. It
 uses the official Anthropic Python SDK (`pip install -e ".[agent]"`) pointed at a **local model served
 by [Ollama](https://ollama.com)**, which accepts the same Messages API: free, offline, and no case data
 leaves the machine. The same code talks to Claude with an API key instead.
 
+**Model policy (December 2026):** no models from Chinese developers, so the agent is moving from
+qwen3:8b to **Inkling 2 Mini** (Thinking Machines, Apache 2.0; 26B parameters, 5.4B active; about 20 GB).
+Local models must be on the approved list (`APPROVED_LOCAL_MODELS` in `conductor/agent/model.py`);
+anything else, including community re-uploads, is refused before any model call. Every model result
+below was measured with qwen3:8b and is kept as history; Inkling 2 Mini has to be re-run on the same
+sets before it counts.
+
 ```bash
-ollama pull qwen3:8b   # 5.2 GB, Apache 2.0
-.venv/bin/conductor agent data/benchmark_hard qc_v42 --model qwen3:8b
+ollama pull inkling-2-mini   # about 20 GB, Apache 2.0
+.venv/bin/conductor agent data/benchmark_hard qc_v42 --model   # --model alone = inkling-2-mini
 ```
 
 First try (3 cases): the model bridged a half-dark occlusion (0.59x the vessel) without looking at the
@@ -721,11 +728,11 @@ python3 -m venv .venv            # Python 3.11 or newer
 conductor profiles                                   # built-in anatomy profiles (carotid_cca, arch_carotids)
 conductor qc     <bench> <run> [--anatomy] [--profile carotid_cca]
 conductor repair <bench> <run> [--sure-only]
-conductor agent  <bench> <run> [--agent scripted | --model qwen3:8b] [--limit N] [--resume]
+conductor agent  <bench> <run> [--agent scripted | --model [inkling-2-mini]] [--limit N] [--resume]
 conductor score  <bench> <run>
 conductor centerlines <bench> <run> [--repaired repaired_agent_scripted]
 conductor mesh   <bench> <run> [--repaired repaired_agent_scripted] [--region common_carotid_artery_right]
-conductor case   <case dir> <out dir> [--anatomy] [--agent scripted | --model qwen3:8b]
+conductor case   <case dir> <out dir> [--anatomy] [--agent scripted | --model [inkling-2-mini]]
 ```
 
 `conductor case` runs the whole pipeline on one case folder (`mask.nii.gz`, `ct.nii.gz`, optional
