@@ -1,5 +1,5 @@
 import numpy as np
-from shapes import ct_like, straight_vessel
+from shapes import capsule, ct_like, straight_vessel
 
 from conductor.benchmark import make_case
 from conductor.benchmark.score import repair_metrics
@@ -212,3 +212,45 @@ def test_without_a_ct_an_unsure_gap_is_queued():
     assert not f.sure
     repaired, log = repair_and_verify(broken, ISO, [f])
     assert np.array_equal(repaired, broken) and "queued" in log.actions[0]["done"]
+
+
+def _gap_with_map(dim=1.0, shift=5):
+    """A long unsure gap on a straight vessel whose anatomy map runs outside the lumen for 10 mm of it.
+
+    The CT inside the true gap is darkened to `dim` of the vessel's contrast (1.0: a real gap).
+    """
+    from conductor.core.anatomy import AnatomyMap
+
+    ref = straight_vessel()
+    broken = ref.copy()
+    broken[30:62] = False
+    art = ref.copy()
+    art[40:50] = False
+    art[40:50] |= capsule(ref.shape, (40, 20 + shift, 20), (49, 20 + shift, 20), 3.0)[40:50]
+    ct = ct_like(ref)
+    gap = ref & ~broken
+    ct[gap] = 40 + (ct[gap] - 40) * dim
+    anatomy = AnatomyMap({"t": art.astype(np.int16)}, {"t": {1: "common_carotid_artery_left"}})
+    return ref, broken, ct, anatomy
+
+
+def test_a_dark_stretch_on_the_anatomy_path_but_a_bright_straight_line_is_bridged_straight():
+    ref, broken, ct, anatomy = _gap_with_map(dim=1.0)
+    [f] = check_mask(broken, ISO, image=ct, anatomy=anatomy).findings
+    assert f.kind == "gap" and not f.sure
+    repaired, log = repair_and_verify(broken, ISO, [f], image=ct, anatomy=anatomy)
+    a = log.actions[0]
+    assert a["done"].startswith("bridged (straight") and "occlusion" not in a["done"]
+    assert a["anatomy_ct_profile"]["darkest"] < 0.5 and a["ct_profile"]["darkest"] >= 0.5
+    assert count_pieces(repaired) == 1
+    assert (repaired & ~ref).sum() < 0.1 * (repaired & ~broken).sum()  # the straight bridge stays in the vessel
+
+
+def test_a_half_dark_gap_dark_along_both_paths_is_still_queued():
+    for dim in (0.45, 0.55):
+        ref, broken, ct, anatomy = _gap_with_map(dim=dim)
+        findings = [f for f in check_mask(broken, ISO, image=ct, anatomy=anatomy).findings if f.kind == "gap"]
+        assert findings  # QC reads it as an unsure gap, so it reaches the brightness rule
+        repaired, log = repair_and_verify(broken, ISO, findings, image=ct, anatomy=anatomy)
+        assert np.array_equal(repaired, broken)
+        assert all("queued" in a["done"] for a in log.actions if a["finding"] == "gap")

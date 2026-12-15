@@ -4,8 +4,10 @@ Each repair does one clearly defined thing, so a person can review it:
 
     gap             bridge: fill the anatomy map's artery between the two ends where it joins them,
                     otherwise a straight tube as wide as the vessel. An unsure gap is bridged only
-                    if the CT along that path is clearly bright (conductor.core.ct_path); else it
-                    is queued for a person, since a half-dark break may be a blocked artery.
+                    if the CT along that path is clearly bright (conductor.core.ct_path), or, when the
+                    anatomy path isn't, the straight line between the ends is (then it is bridged
+                    straight); else it is queued for a person, since a half-dark break may be a
+                    blocked artery.
     stray_piece     delete the piece at the finding's location
     missing_branch  add the anatomy map's structure (only with an anatomy map; otherwise left alone)
     occlusion       never filled: a blocked artery has no lumen to segment. Left for a clinician.
@@ -158,8 +160,10 @@ def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine
     sure_only: repair only findings without doubts; unsure ones are left as they are and queued for a
     person (or an agent), with their doubts in the log.
     An unsure gap is bridged only if the CT along the path it would be filled on is clearly bright
-    (median at least `clear_ratio` of the vessel, no 2 mm stretch below QC's dark cutoff); otherwise it is
-    queued for a person: a half-dark break may be a blocked artery.
+    (median at least `clear_ratio` of the vessel, no 2 mm stretch below QC's dark cutoff). If that path is
+    the anatomy map's artery and it isn't clearly bright, the straight line between the ends is checked
+    too, and bridged if it is. Otherwise the gap is queued for a person: a half-dark break may be a
+    blocked artery.
     """
     new = np.asarray(mask) > 0
     dark = qc_options.get("dark_fraction", DARK_FRACTION)
@@ -190,16 +194,25 @@ def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine
                 pts = line_points(new, spacing, a, b)
             # An unsure gap may be a half-dark occlusion: bridge it only if the CT along the path that
             # would be filled is clearly bright (the same rule the agent's tools enforce).
-            profile = None
+            profile, why = None, ""
             if f.doubts:
                 ref = f.evidence.get("nearby_vessel_hu") or ref_hu
                 profile = None if image is None else binned_ratios(pts, a, b, spacing, image, ref)
+                if path == "anatomy" and image is not None and not clearly_bright(profile, clear_ratio, dark):
+                    # The map's artery can run partly outside the lumen, which reads as a dark stretch. If the
+                    # straight line between the ends is clearly bright, contrast flows there: bridge it straight.
+                    # A blocked artery is dark along both.
+                    line = binned_ratios(line_points(new, spacing, a, b), a, b, spacing, image, ref)
+                    if clearly_bright(line, clear_ratio, dark):
+                        action["anatomy_ct_profile"] = profile
+                        path, profile, why = "straight", line, ": the anatomy path has a dark stretch, the straight line is clearly bright"
+                        draft, n = bridge(new, spacing, a, b, allowed=None if allowed is None else allowed | new, info=width)
             if f.doubts and not clearly_bright(profile, clear_ratio, dark):
                 action.update(done=f"not repaired: unsure gap, CT along the {path} path {describe(profile, clear_ratio, dark)}"
                                    ": queued for review", doubts=f.doubts, ct_profile=profile)
             else:
                 new = draft
-                action.update(done=f"bridged ({path})", voxels_added=n, **({"width": width} if width else {}),
+                action.update(done=f"bridged ({path}{why})", voxels_added=n, **({"width": width} if width else {}),
                               **({"ct_profile": profile} if profile else {}))
         elif f.kind == "missing_branch" and anatomy is not None and "structure" in f.evidence:
             s = anatomy.structure(f.evidence["structure"])
