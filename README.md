@@ -599,10 +599,11 @@ Repair everything, no anatomy map (every gap gets a straight bridge), same QC fi
 | Existing gap sets: repaired masks changed (hard set, seed 0, v2 seed 7 without the map; hard set 5 and v2 seed 7 with it; 312 repairs) | – | **0** |
 
 - The 3 narrowings not kept are the mildest in the CT (it reads 0.78–0.9 of the ends): under a ~25% drop in
-  width the bridge stays full width. The cutoff is 0.7 because plain gaps read as low as 0.77 when a long
+  width the bridge stays full width. (The fresh check below shows the CT can read a real ~50% narrowing that
+  high, so "mild in the CT" is not always mild.) The cutoff is 0.7 because plain gaps read as low as 0.77 when a long
   straight line drifts off a curving vessel; a false narrowing in a CFD model is as wrong as an erased one.
 - Kept narrowings stay a little wide (+0.42 mm): one-station dips are smoothed out of the CT profile, so the
-  bridge is never narrower than the real lumen.
+  bridge is rarely narrower than the real lumen (once on the fresh sets, by 0.27 mm).
 - Plain gaps without a map are still ~0.8 mm thin at the middle (equal-area radius); that is the known
   "no anatomy map: not widened" limit, unchanged here.
 - CFD surfaces are of the whole arch tree (no anatomy map, so no `--region`): all 39 close, and 36 fail the
@@ -610,8 +611,25 @@ Repair everything, no anatomy map (every gap gets a straight bridge), same QC fi
 - Not covered yet: the **anatomy-map fill** (used whenever the map joins the two ends) takes the map's artery as
   it is. This set has no anatomy maps (TotalSegmentator would have to be re-run on the narrowed CTs), so whether
   the map follows a narrowing is untested.
-- Limits: 1.5 mm voxels (a narrowed lumen is ~2 voxels across), a synthetic hourglass with a sharp plaque edge,
-  one set; the cutoffs were picked on these sets, so a fresh narrowing set is the honest check.
+- Limits: 1.5 mm voxels (a narrowed lumen is ~2 voxels across), a synthetic hourglass with a sharp plaque edge.
+
+**Fresh check** (seeds 21 and 22, made after the cutoffs were fixed; same 13 scans, new gap places, sides,
+lengths and narrowings; 78 cases). Before = main with the straight-line rule, after = this change on top of it.
+Here the standard repair left 10 of the 26 narrowed gaps for a person or a clinician, before and after (the
+straight line crosses the dark plaque: a severe narrowing looks like a possible occlusion, which is the safe call);
+the widths are of the 16 it bridged.
+
+| | Before | **After** |
+|---|---|---|
+| Bridged narrowed gaps: radius at the narrowest point vs the true lumen (median, 16) | +1.59 mm (+0.30 to +2.85) | **+0.55 mm** (−0.27 to +1.58) |
+| Bridged narrowed gaps where the bridge narrows | 0 of 16 | **11 of 16** |
+| CFD surface at the narrowing vs its true wall (median, seed 21 / seed 22) | +0.81 / +0.61 mm | **+0.46 / +0.46 mm** |
+| Repair outcomes "right" (of 39 per seed) | 31 / 33 | **32 / 34** (one "not fully fixed" each, now fixed) |
+| Plain gaps (26) and controls (26): repaired masks changed | – | **0** |
+| Existing gap sets against the new main (260 cases, with and without the map): masks changed | – | **0** |
+
+The 5 misses read 0.73–0.9 in the CT; 2 of them are real ~50% narrowings (true radius 1.5–1.9 mm against
+3–3.7 mm) that the CT measure reads as nearly full width, so short or off-axis narrowings can still be erased.
 
 ### CFD surfaces (Phase 3, second stage)
 
