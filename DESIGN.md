@@ -93,16 +93,19 @@
 - Report together: right outcome, dangerous calls (filled occlusions, wrong additions), cases sent to a person,
   centerline error, tool errors, time and tokens per case, and the no-LLM rules baseline.
 
-## Current status (Nov 2026)
+## Current status (Dec 2026)
 
-Stages 3–5 and the benchmark exist for the common carotids (README). Fresh hard sets, 52 cases each:
+Stages 3–5 and the benchmark exist for the common carotids (docs/RESULTS_LOG.md). Fresh hard sets, 52 cases each,
+cases right:
 
-| | Hard set 4 (before the brighter-side fix) | Hard set 5 (after) |
-|---|---|---|
-| Repair everything (rules) | 45 right, **4 occlusions filled** | 45 right, **3 filled** |
-| Repair only sure findings | 23 right, 29 to a person | 22 right, 30 to a person |
-| Scripted agent | 42 right, 9 to a person, **1 filled** | 41 right, 11 to a person, **0 filled** |
-| qwen3:8b | 44 right, 6 to a person, **1 filled** | 42 right, 6 to a person, **0 filled** |
+| | Hard set 8 | Hard set 9 | Hard set 10 |
+|---|---|---|---|
+| Repair everything (rules + brightness check) | 48 | 48 | 49 |
+| qwen3:8b (historical) | 45 | 49 | 48 |
+| Scripted agent | 43 | 44 | 41 |
+| Repair only sure findings | – | 26 | 24 |
+
+No route filled any of the 39 occlusions. With repair everything, every case not right was sent to a person (no wrong repairs).
 
 ## Known problems (before Phase 1)
 
@@ -163,9 +166,9 @@ and written as its own named STL (wall, inlet, outlet_<artery>), bridged faces m
 occlusion left closed, and a gate on closed / manifold / no loops / one flat cap per end / volume. The trees
 also showed straight bridges 0.55 mm too thin; bridges now take the width behind the tip, widen inside the
 anatomy artery, and follow the anatomy map's artery where it joins the ends (bridged radius +0.00 mm on hard
-set 5, v2 seed 12 and hard set 7; README "Bridge width"). QC still reads 2–4 occlusions per hard set as
+set 5, v2 seed 12 and hard set 7; docs/RESULTS_LOG.md "Bridge width"). QC still reads 2–4 occlusions per hard set as
 gaps, but no route bridges them any more: an unsure gap is bridged only along a clearly bright path, in
-the standard repair as in the agent (0 occlusions filled on hard sets 5, 7 and fresh 8; README "Half-dark
+the standard repair as in the agent (0 occlusions filled on hard sets 5, 7 and fresh 8; docs/RESULTS_LOG.md "Half-dark
 gaps"). Next in
 Phase 3: flow extensions and the volume mesh (needs the open decisions below), VMTK centerlines as an option.
 
