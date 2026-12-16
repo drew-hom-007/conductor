@@ -3,7 +3,8 @@
 Each repair does one clearly defined thing, so a person can review it:
 
     gap             bridge: fill the anatomy map's artery between the two ends where it joins them,
-                    otherwise a straight tube as wide as the vessel. An unsure gap is bridged only
+                    otherwise a straight tube as wide as the vessel, narrower only where the CT's bright
+                    lumen really narrows (a stenosis inside the gap). An unsure gap is bridged only
                     if the CT along that path is clearly bright (conductor.core.ct_path), or, when the
                     anatomy path isn't, the straight line between the ends is (then it is bridged
                     straight); else it is queued for a person, since a half-dark break may be a
@@ -25,7 +26,8 @@ from scipy import ndimage
 
 from conductor.core.cldice import centerline
 from conductor.core.connectivity import label_pieces
-from conductor.core.ct_path import CLEAR_RATIO, DARK_FRACTION, binned_ratios, clearly_bright, describe, line_points, vessel_hu
+from conductor.core.ct_path import (CLEAR_RATIO, DARK_FRACTION, binned_ratios, bright_width, clearly_bright, describe,
+                                    line_points, vessel_hu)
 from conductor.core.qc import Finding, QCReport, check_mask
 
 
@@ -43,7 +45,12 @@ class RepairLog:
         return sum(a.get("voxels_removed", 0) for a in self.actions)
 
 
-def bridge(mask, spacing, a, b, radius_mm=None, allowed=None, info: dict | None = None) -> tuple[np.ndarray, int]:
+NARROWING_RATIO = 0.7  # bright lumen under this fraction of the ends' = a real narrowing to keep
+# (plain gaps read 0.77-1.1 on the public sets: a straight line that drifts off a curving vessel reads low)
+
+
+def bridge(mask, spacing, a, b, radius_mm=None, allowed=None, info: dict | None = None, image=None,
+           ref_hu=None, narrowing_ratio=NARROWING_RATIO) -> tuple[np.ndarray, int]:
     """Fill a tube from voxel a to voxel b, as wide as the vessel (or `radius_mm`). Only adds voxels.
 
     Without `radius_mm`, the target width is the thinner end's vessel radius, measured 2-8 mm back from
@@ -51,6 +58,12 @@ def bridge(mask, spacing, a, b, radius_mm=None, allowed=None, info: dict | None 
     narrowing. A tube drawn at an angle through the voxel grid comes out thinner than its nominal radius,
     so it is widened step by step (up to half a voxel) until the width its own centerline reports
     matches the target.
+
+    With the CT (`image`, and `ref_hu`, the vessel's brightness), the bridge also follows how wide the
+    bright lumen is along the path (ct_path.bright_width): where it is under `narrowing_ratio` of the
+    lumen just beyond the ends, the vessel really narrows there (a stenosis is still bright), so the
+    bridge narrows by the same fraction instead of filling it at full width. It never gets wider than
+    the end-radius target, so a plain gap is still filled at full width.
 
     `allowed` (e.g. the mask plus the anatomy map's artery, grown by a voxel) is where the vessel can be:
     a widening step that adds voxels outside it is not taken, so a straight bridge across a curve stops
@@ -65,10 +78,24 @@ def bridge(mask, spacing, a, b, radius_mm=None, allowed=None, info: dict | None 
         return _tube(mask, sp, a, b, max(radius_mm, float(sp.max())))
     target = min(end_radius(mask, sp, a, corrected=False), end_radius(mask, sp, b, corrected=False))
     step = float(sp.mean())
+    # search only a voxel past the vessel's own width: a wider net takes in bright neighbours (a vein, the
+    # next artery) on every slab, which hides a narrowing
+    ct = bright_width(image, sp, a, b, ref_hu, search_mm=target + float(sp.max()))
+    scale = None
+    # Trusted only if it reads full width at both cut ends, where the vessel is known to be there at full
+    # width; a short path at an angle to the vessel (e.g. at a branch origin) cuts it obliquely and reads low.
+    trusted = ct is not None and min(ct["ratio"][0], ct["ratio"][-1]) >= narrowing_ratio
+    if trusted and ct["ratio"].min() < narrowing_ratio:
+        scale = (ct["t_mm"], np.where(ct["ratio"] < narrowing_ratio, ct["ratio"], 1.0))
+    goal = target if scale is None else target * float(np.median(scale[1]))  # what the centerline should report
     steps = (-EDGE_CORRECTION, 0.0, 0.15, 0.3, 0.5) if allowed is not None else (-EDGE_CORRECTION,)
     best, outside0, width, why = None, None, None, "no anatomy map: not widened past the grid-aligned radius"
     for extra in steps:
-        new, added = _tube(mask, sp, a, b, max(target + extra * step, float(sp.max())))
+        if scale is None:
+            radius = max(target + extra * step, float(sp.max()))
+        else:  # per point along the path: the CT's fraction of the target, then the same grid correction
+            radius = lambda t, e=extra: np.maximum(target * np.interp(t, *scale) + e * step, float(sp.max()))  # noqa: E731
+        new, added = _tube(mask, sp, a, b, radius)
         if allowed is not None:
             outside = int((new & ~mask & ~allowed).sum())
             if outside0 is None:
@@ -78,24 +105,36 @@ def bridge(mask, spacing, a, b, radius_mm=None, allowed=None, info: dict | None 
                 break
         best = (new, added)
         width = _bridge_width(new, mask, sp, a, b)
-        if width >= target - 0.05 * step:
+        if width >= goal - 0.05 * step:
             why = "as wide as the vessel"
             break
     if info is not None:
         info.update(target_radius_mm=round(target, 2), bridge_radius_mm=None if width is None else round(width, 2),
-                    width=why, thin=width is not None and width < target - 0.25 * step)
+                    width=why, thin=width is not None and width < goal - 0.25 * step)
+        if ct is not None:
+            info["ct_narrowest"] = round(float(ct["ratio"].min()), 2)  # bright lumen vs the ends'
+            if not trusted:
+                info["ct_width"] = "not used: the CT width reads low at a cut end (path at an angle to the vessel)"
+        if scale is not None:
+            k = float(scale[1].min())
+            info.update(narrowed_to_mm=round(max(target * k, float(sp.max())), 2),
+                        width=f"{why}; narrowed to {k:.2f}x where the CT's bright lumen narrows")
     return best
 
 
 def _tube(mask, sp, a, b, radius_mm):
-    lo = np.maximum(np.minimum(a, b) - np.ceil(radius_mm / sp).astype(int) - 1, 0)
-    hi = np.minimum(np.maximum(a, b) + np.ceil(radius_mm / sp).astype(int) + 2, mask.shape)
+    """A tube from a to b; `radius_mm` is a number, or a function of the distance (mm) along a -> b."""
+    r_of = radius_mm if callable(radius_mm) else None
+    r_max = float(np.max(r_of(np.linspace(0, np.linalg.norm((b - a) * sp), 50)))) if r_of else radius_mm
+    lo = np.maximum(np.minimum(a, b) - np.ceil(r_max / sp).astype(int) - 1, 0)
+    hi = np.minimum(np.maximum(a, b) + np.ceil(r_max / sp).astype(int) + 2, mask.shape)
     box = tuple(slice(int(l), int(h)) for l, h in zip(lo, hi))
     pts = (np.indices(mask[box].shape).reshape(3, -1).T + lo) * sp
     pa, pb = a * sp, b * sp
     d = pb - pa
     t = np.clip((pts - pa) @ d / max(d @ d, 1e-9), 0.0, 1.0)
-    tube = (np.linalg.norm(pts - (pa + t[:, None] * d), axis=1) <= radius_mm).reshape(mask[box].shape)
+    r = radius_mm if r_of is None else r_of(t * float(np.linalg.norm(d)))
+    tube = (np.linalg.norm(pts - (pa + t[:, None] * d), axis=1) <= r).reshape(mask[box].shape)
     new = mask.copy()
     added = int((tube & ~mask[box]).sum())
     new[box] |= tube
@@ -190,7 +229,9 @@ def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine
                 pts = np.argwhere(draft & ~new)
             else:
                 path = "straight"
-                draft, n = bridge(new, spacing, a, b, allowed=None if allowed is None else allowed | new, info=width)
+                ref = f.evidence.get("nearby_vessel_hu") or ref_hu
+                draft, n = bridge(new, spacing, a, b, allowed=None if allowed is None else allowed | new, info=width,
+                                  image=image, ref_hu=ref)
                 pts = line_points(new, spacing, a, b)
             # An unsure gap may be a half-dark occlusion: bridge it only if the CT along the path that
             # would be filled is clearly bright (the same rule the agent's tools enforce).
@@ -206,7 +247,8 @@ def repair_and_verify(mask, spacing, findings: list[Finding], image=None, affine
                     if clearly_bright(line, clear_ratio, dark):
                         action["anatomy_ct_profile"] = profile
                         path, profile, why = "straight", line, ": the anatomy path has a dark stretch, the straight line is clearly bright"
-                        draft, n = bridge(new, spacing, a, b, allowed=None if allowed is None else allowed | new, info=width)
+                        draft, n = bridge(new, spacing, a, b, allowed=None if allowed is None else allowed | new, info=width,
+                                          image=image, ref_hu=ref)
             if f.doubts and not clearly_bright(profile, clear_ratio, dark):
                 action.update(done=f"not repaired: unsure gap, CT along the {path} path {describe(profile, clear_ratio, dark)}"
                                    ": queued for review", doubts=f.doubts, ct_profile=profile)
