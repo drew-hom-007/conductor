@@ -34,6 +34,7 @@ README). They are kept as history.
 | side_swap | swaps two labels (right/left), for a whole vessel or only part of one | swap them back |
 | truncated_branch | removes the last part of a terminal branch, as when a model stops early where the vessel thins | add it back |
 | gap, at origin | a gap right where a branch leaves the trunk or arch, next to the vessel it leaves | bridge it to the right vessel |
+| gap, narrowing | a gap over a real narrowing (stenosis): the lumen is narrowed in both the label and the CT, then cut | bridge it, **keeping it narrow** |
 
 The last two (and partial side swaps) copy failures seen in real model outputs. `make_cases.py ... --v2`
 builds a set with them: origin_gap, truncated_short (8–18 mm, under QC's 20 mm missing-stretch rule),
@@ -561,6 +562,70 @@ fresh, built and run once):
 - CFD surfaces (both common carotids, *repair everything* and the scripted agent): every surface closed;
   0 of 62 bridged surfaces more than 0.25 mm too narrow or too wide; every refusal is an occlusion left
   closed (only one open end).
+
+### Narrowings inside a gap (Phase 3)
+
+Brightness tells you a vessel is there, not how wide it is. A straight bridge was sized from the vessel's radius
+2–8 mm behind each cut end, and an unsure gap is bridged only if the CT along it is clearly bright. So a real
+narrowing (a stenosis) that is still bright inside a gap was filled at full width: gone from the mask, the
+centerlines and the CFD surface.
+
+**New fault: gap over a narrowing** (`add_narrowed_gap`, `make_cases.py ... --narrow`). The lumen is narrowed in
+an hourglass over 3–5 mm (to 40–50% of the radius in the middle) in both the label and the CT (the lost lumen
+becomes ~40 HU, like plaque), then an 8–12 mm gap is cut across it. The broken mask looks like any gap; the
+truth is narrow there. The answer key lists the narrowed-off voxels and scoring removes them from the reference
+(`benchmark.true_reference`). Set: seed 20, 13 scans × narrowed gap / plain gap of the same length / control.
+
+**Fix: size the bridge from the CT** (`ct_path.bright_width`, used by `bridge()` in the standard repair and the
+agent's `draft_bridge`). Along the path, every 0.75 mm, the CT above half the vessel's brightness within a voxel of
+the vessel's own width gives a cross-section area and an equal-area radius; the same is measured 2–6 mm beyond
+each cut end, and the ratio is what counts (so threshold and partial-volume effects cancel). Where it drops under
+0.7, the bridge narrows by that fraction; it is never wider than the end-radius target, so a plain gap is still
+filled at full width. The reading is used only if it is full width at both cut ends (a short path at an angle to
+the vessel, e.g. at a branch origin, reads low there and is ignored).
+
+Repair everything, no anatomy map (every gap gets a straight bridge), same QC findings before and after:
+
+| | Before (main) | **After** |
+|---|---|---|
+| Narrowed gaps: repaired radius at the narrowest point vs the true lumen (median, 13) | +1.58 mm (+0.30 to +2.34) | **+0.42 mm** (+0.00 to +1.15) |
+| Narrowed gaps where the bridge narrows | 0 of 13 | **10 of 13** |
+| CFD surface at the narrowing vs its true wall (median; > 0 = filled in) | +0.79 mm | **+0.44 mm** |
+| Plain gaps, same set (13): repaired masks changed | – | **0** |
+| Existing gap sets: repaired masks changed (hard set, seed 0, v2 seed 7 without the map; hard set 5 and v2 seed 7 with it; 312 repairs) | – | **0** |
+
+- The 3 narrowings not kept are the mildest in the CT (it reads 0.78–0.9 of the ends): under a ~25% drop in
+  width the bridge stays full width. (The fresh check below shows the CT can read a real ~50% narrowing that
+  high, so "mild in the CT" is not always mild.) The cutoff is 0.7 because plain gaps read as low as 0.77 when a long
+  straight line drifts off a curving vessel; a false narrowing in a CFD model is as wrong as an erased one.
+- Kept narrowings stay a little wide (+0.42 mm): one-station dips are smoothed out of the CT profile, so the
+  bridge is rarely narrower than the real lumen (once on the fresh sets, by 0.27 mm).
+- Plain gaps without a map are still ~0.8 mm thin at the middle (equal-area radius); that is the known
+  "no anatomy map: not widened" limit, unchanged here.
+- CFD surfaces are of the whole arch tree (no anatomy map, so no `--region`): all 39 close, and 36 fail the
+  gate on loops and caps elsewhere in the arch, the same before and after; the wall distances are still scored.
+- Not covered yet: the **anatomy-map fill** (used whenever the map joins the two ends) takes the map's artery as
+  it is. This set has no anatomy maps (TotalSegmentator would have to be re-run on the narrowed CTs), so whether
+  the map follows a narrowing is untested.
+- Limits: 1.5 mm voxels (a narrowed lumen is ~2 voxels across), a synthetic hourglass with a sharp plaque edge.
+
+**Fresh check** (seeds 21 and 22, made after the cutoffs were fixed; same 13 scans, new gap places, sides,
+lengths and narrowings; 78 cases). Before = main with the straight-line rule, after = this change on top of it.
+Here the standard repair left 10 of the 26 narrowed gaps for a person or a clinician, before and after (the
+straight line crosses the dark plaque: a severe narrowing looks like a possible occlusion, which is the safe call);
+the widths are of the 16 it bridged.
+
+| | Before | **After** |
+|---|---|---|
+| Bridged narrowed gaps: radius at the narrowest point vs the true lumen (median, 16) | +1.59 mm (+0.30 to +2.85) | **+0.55 mm** (−0.27 to +1.58) |
+| Bridged narrowed gaps where the bridge narrows | 0 of 16 | **11 of 16** |
+| CFD surface at the narrowing vs its true wall (median, seed 21 / seed 22) | +0.81 / +0.61 mm | **+0.46 / +0.46 mm** |
+| Repair outcomes "right" (of 39 per seed) | 31 / 33 | **32 / 34** (one "not fully fixed" each, now fixed) |
+| Plain gaps (26) and controls (26): repaired masks changed | – | **0** |
+| Existing gap sets against the new main (260 cases, with and without the map): masks changed | – | **0** |
+
+The 5 misses read 0.73–0.9 in the CT; 2 of them are real ~50% narrowings (true radius 1.5–1.9 mm against
+3–3.7 mm) that the CT measure reads as nearly full width, so short or off-axis narrowings can still be erased.
 
 ### CFD surfaces (Phase 3, second stage)
 

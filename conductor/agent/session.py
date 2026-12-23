@@ -259,7 +259,8 @@ class CaseSession:
         width = {}
         if path == "straight":
             allowed = None if self.anatomy is None else self._allowed | self.draft
-            new, added = bridge(self.draft, self.sp, a, b, allowed=allowed, info=width)
+            new, added = bridge(self.draft, self.sp, a, b, allowed=allowed, info=width, image=self.image,
+                                ref_hu=f.evidence.get("nearby_vessel_hu") or self.vessel_hu)
         else:
             art = self._artery_in_break(a, b)
             if art is None or not len(art):

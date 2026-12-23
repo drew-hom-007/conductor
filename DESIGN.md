@@ -169,7 +169,11 @@ anatomy artery, and follow the anatomy map's artery where it joins the ends (bri
 set 5, v2 seed 12 and hard set 7; docs/RESULTS_LOG.md "Bridge width"). QC still reads 2–4 occlusions per hard set as
 gaps, but no route bridges them any more: an unsure gap is bridged only along a clearly bright path, in
 the standard repair as in the agent (0 occlusions filled on hard sets 5, 7 and fresh 8; docs/RESULTS_LOG.md "Half-dark
-gaps"). Next in
+gaps"). Brightness says a vessel is there, not how wide it is: a real narrowing (stenosis) that is
+still bright inside a gap was filled at full width, erasing it from the mask and the CFD surface. A straight
+bridge now also follows the width of the CT's bright lumen along its path, compared with the same measure just
+beyond the cut ends (never wider than the end-radius target; docs/RESULTS_LOG.md "Narrowings inside a gap"). The
+anatomy-map fill does not check this yet. Next in
 Phase 3: flow extensions and the volume mesh (needs the open decisions below), VMTK centerlines as an option.
 
 ## Open decisions

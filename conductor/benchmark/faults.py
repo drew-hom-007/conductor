@@ -9,6 +9,7 @@ Each fault maker returns the changed mask and a Fault (one entry of the answer k
 | missing_branch | removes a whole terminal branch (e.g. a cut-off ICA tip)          | add it back            |
 | truncated_branch | removes the last part of a terminal branch (the model stopped early where the vessel thins) | add it back |
 | gap, at_origin | a gap right at a branch's origin, next to the vessel it leaves (e.g. a CCA cut off from the trunk) | bridge it to the right vessel |
+| gap, narrowing | a gap over a real narrowing (stenosis): the lumen is narrowed in the label AND the CT, then cut | bridge it, keeping it narrow |
 | stray_piece    | adds a small separate blob near the vessel                        | delete it              |
 | side_swap      | swaps two labels (e.g. right <-> left carotid)                    | swap them back         |
 
@@ -58,7 +59,7 @@ def add_gap(mask, spacing, length_mm, rng, avoid=(), min_separation_mm=15.0, max
     the tree (needs a target), e.g. a CCA cut off right at the trunk, next to the subclavian: the hard
     case where a loose piece can be joined to the wrong neighbour. Returns (new mask, Fault).
     """
-    new, region, center, delta, radius = _place_cut(
+    new, region, center, delta, radius, _ = _place_cut(
         mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target, near_previous_mm,
         at_origin_mm
     )
@@ -81,7 +82,7 @@ def add_occlusion(mask, image, spacing, length_mm, rng, dim_hu=40.0, noise_hu=10
     darkened to that fraction of its own brightness instead (e.g. 0.5: half dark, a hard call between
     a blocked vessel and a dim one). Returns (new mask, new image, Fault).
     """
-    new, region, center, delta, radius = _place_cut(
+    new, region, center, delta, radius, _ = _place_cut(
         mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target, near_previous_mm
     )
     img = np.array(image, copy=True)
@@ -93,6 +94,57 @@ def add_occlusion(mask, image, spacing, length_mm, rng, dim_hu=40.0, noise_hu=10
     img[region] = (dim_hu + rng.normal(0.0, noise_hu, int(region.sum()))).astype(img.dtype)
     details["dim_hu"] = round(float(dim_hu), 1)
     fault = Fault("occlusion", center, float(length_mm), int(region.sum()), delta, False, details)
+    return new, img, fault
+
+
+def add_narrowed_gap(mask, image, spacing, length_mm, rng, narrow_mm=4.0, narrow_fraction=0.45,
+                     wall_hu=40.0, noise_hu=10.0, avoid=(), min_separation_mm=15.0, max_tries=20, target=None):
+    """A gap over a real narrowing (a stenosis): the vessel is still there and bright, but thinner.
+
+    First the lumen is narrowed over `narrow_mm` in the middle of where the gap will be, in an hourglass
+    (radius smoothly down to `narrow_fraction` of the vessel's at the middle, and back): the label loses
+    the voxels outside the narrowed lumen, and the CT there (and one voxel around the old vessel) is set to
+    soft tissue (`wall_hu`), like plaque. Then a `length_mm` gap is cut across it, as add_gap does. The
+    broken mask is the same as a plain gap's; what changes is the truth: the vessel in the gap really is
+    narrow, and the CT shows it. A repair that fills it at full width erases the narrowing.
+
+    The answer key lists the voxels the narrowing took out of the vessel (details["narrowing"]
+    ["narrowed_vox"]); scoring removes them from the clean reference (see benchmark.case.true_reference).
+    Returns (new mask, new image, Fault).
+    """
+    sp = np.asarray(spacing, float)
+    if narrow_mm > length_mm - 2.0 * sp.max():
+        raise ValueError(f"narrow_mm={narrow_mm} must be at least 2 voxels shorter than the gap ({length_mm} mm)")
+    if not 0.0 < narrow_fraction < 1.0:
+        raise ValueError("narrow_fraction must be between 0 and 1")
+    mask = np.asarray(mask) > 0
+    new, region, center, delta, radius, direction = _place_cut(
+        mask, spacing, length_mm, rng, avoid, min_separation_mm, max_tries, target
+    )
+    box, lo = _box(center, length_mm / 2 + 2.0 * radius + 3.0, spacing, mask.shape)
+    sub = mask[box]
+    rel = (np.indices(sub.shape).reshape(3, -1).T + lo - np.asarray(center)) * sp
+    along = rel @ direction
+    perp = np.linalg.norm(rel - along[:, None] * direction, axis=1)
+    inside = np.abs(along) < narrow_mm / 2
+    dip = np.where(inside, np.cos(np.pi * along / narrow_mm) ** 2, 0.0)  # 1 in the middle, 0 at the ends
+    lumen_r = radius * (1.0 - (1.0 - narrow_fraction) * dip)
+    outside_lumen = (inside & (perp > lumen_r)).reshape(sub.shape)
+    lost = np.zeros(mask.shape, bool)
+    lost[box] = outside_lumen & sub & region[box]  # vessel voxels that become wall (all inside the cut)
+    near = (perp <= radius + 1.5 * sp.max()).reshape(sub.shape)
+    wall = np.zeros(mask.shape, bool)
+    wall[box] = outside_lumen & near & ndimage.binary_dilation(sub, structure=_TOUCH)
+    other = mask & ~region if target is None else mask & ~_check_target(target, mask)
+    wall &= ~other  # never darken another vessel
+    img = np.array(image, copy=True)
+    img[wall] = (wall_hu + rng.normal(0.0, noise_hu, int(wall.sum()))).astype(img.dtype)
+    details = {"vessel_radius_mm": round(radius, 2),
+               "narrowing": {"length_mm": float(narrow_mm), "fraction": float(narrow_fraction),
+                             "radius_mm": round(radius * narrow_fraction, 2),
+                             "direction": [round(float(v), 4) for v in direction],
+                             "narrowed_vox": np.argwhere(lost).tolist()}}
+    fault = Fault("gap", center, float(length_mm), int(region.sum()), delta, True, details)
     return new, img, fault
 
 
@@ -146,7 +198,7 @@ def _place_cut(mask, spacing, length_mm, rng, avoid, min_separation_mm, max_trie
         delta = count_pieces(new) - before
         # exactly one new piece: a cut that also leaves loose crumbs of vessel isn't the fault we mean to make
         if delta == 1 and _splits(new, spacing, c, direction, length_mm, radius):
-            return new, region, tuple(int(v) for v in c), delta, radius
+            return new, region, tuple(int(v) for v in c), delta, radius, direction
     raise ValueError(f"no cut split the vessel in {max_tries} tries")
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from conductor.benchmark.case import AnswerKey
+from conductor.benchmark.case import AnswerKey, true_reference
 from conductor.benchmark.score import OUTCOMES, repair_metrics, repair_outcome, score_case, summarize
 from conductor.core.qc import QCReport
 from conductor.io import load_nifti
@@ -74,7 +74,7 @@ def score_repairs(bench: Path, repaired_dir: Path, manifest: dict) -> None:
         if case_id in missing:  # an interrupted run: score what is there, and say what isn't
             continue
         key = AnswerKey.from_json((bench / "keys" / f"{case_id}.json").read_text())
-        reference = load_nifti(bench / "keys" / "references" / f"{manifest[case_id]['subject']}.nii.gz").data
+        reference = true_reference(load_nifti(bench / "keys" / "references" / f"{manifest[case_id]['subject']}.nii.gz").data, key)
         broken = load_nifti(bench / "cases" / case_id / "mask.nii.gz").data
         repaired = load_nifti(repaired_dir / f"{case_id}.nii.gz").data
         actions = json.loads((repaired_dir / f"{case_id}.json").read_text())["actions"]

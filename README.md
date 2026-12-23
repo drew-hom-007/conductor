@@ -42,6 +42,10 @@ frozen and run once.
   during repair caught all 8.
 - **CFD surfaces:** every surface closed; 0 of 219 bridged surfaces more than 0.25 mm too narrow (a too-thin
   bridge reads as a false narrowing in a flow model).
+- **Real narrowings inside a gap** (a separate test: a stenosis cut across, still bright on CT): a straight
+  bridge follows how wide the CT's bright lumen is, so on fresh sets the bridge at the narrowest point is
+  +0.55 mm too wide (median, was +1.59 mm at full width) and 11 of 16 narrowings are kept; plain gaps are unchanged.
+  2 real ~50% narrowings were still filled in, and the anatomy-map fill does not check width yet.
 
 **Limits:** the faults are synthetic, and the test blockages are darkened evenly. TotalSegmentator was trained on
 these scans, so its anatomy maps are better here than on new scans. Calcified plaque, which is bright on CT and

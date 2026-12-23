@@ -8,8 +8,8 @@ from dataclasses import asdict, dataclass
 import numpy as np
 from scipy import ndimage
 
-from conductor.benchmark.faults import (Fault, add_gap, add_occlusion, add_stray_piece, remove_branch,
-                                        truncate_branch)
+from conductor.benchmark.faults import (Fault, add_gap, add_narrowed_gap, add_occlusion, add_stray_piece,
+                                        remove_branch, truncate_branch)
 
 
 @dataclass
@@ -46,7 +46,7 @@ def make_case(mask, spacing, plan, seed, case_id="case_000", image=None, target=
     `target` (optional, same shape as mask) limits where faults go, e.g. only the carotids.
     The same mask, plan and seed always give the same case.
 
-    The image is only changed by occlusions. Work happens inside the mask's bounding box plus
+    The image is only changed by occlusions and narrowed gaps. Work happens inside the mask's bounding box plus
     `margin_mm` (much faster on a full CT); fault positions in the key are full-volume voxel indices.
     """
     rng = np.random.default_rng(seed)
@@ -74,6 +74,10 @@ def make_case(mask, spacing, plan, seed, case_id="case_000", image=None, target=
             if sub_img is None:
                 raise ValueError("an occlusion needs the CT image")
             sub, sub_img, f = add_occlusion(sub, sub_img, spacing, **params, **common)
+        elif kind == "narrowed_gap":
+            if sub_img is None:
+                raise ValueError("a narrowed gap needs the CT image")
+            sub, sub_img, f = add_narrowed_gap(sub, sub_img, spacing, **params, **common)
         elif kind == "missing_branch":
             sub, f = remove_branch(sub, spacing, **params, **common)
         elif kind == "truncated_branch":
@@ -95,8 +99,23 @@ def make_case(mask, spacing, plan, seed, case_id="case_000", image=None, target=
         for k in ("tip_vox", "new_end_vox"):
             if k in f.details:
                 f.details[k] = [int(c + o) for c, o in zip(f.details[k], lo)]
+        if "narrowing" in f.details:
+            n = f.details["narrowing"]
+            n["narrowed_vox"] = [[int(c + o) for c, o in zip(v, lo)] for v in n["narrowed_vox"]]
     key = AnswerKey(case_id, int(seed), tuple(float(s) for s in spacing), faults)
     return out, img, key
+
+
+def true_reference(reference, key: AnswerKey) -> np.ndarray:
+    """The clean reference as the vessel really is in this case: minus the lumen any narrowing fault
+    took away (the label and CT were narrowed there, so a full-width repair is wrong)."""
+    ref = np.asarray(reference) > 0
+    for f in key.faults:
+        vox = f.details.get("narrowing", {}).get("narrowed_vox")
+        if vox:
+            ref = ref.copy()
+            ref[tuple(np.asarray(vox).T)] = False
+    return ref
 
 
 def _crop_box(mask, spacing, margin_mm):
