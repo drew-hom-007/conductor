@@ -563,6 +563,29 @@ fresh, built and run once):
   0 of 62 bridged surfaces more than 0.25 mm too narrow or too wide; every refusal is an occlusion left
   closed (only one open end).
 
+### The straight-line rule, and a third fresh check (hard set 10)
+
+On hard set 9, qwen3:8b bridged two real long gaps that the standard repair sent to a person: the CT along the
+anatomy path had one dark 2 mm stretch, but the straight line between the ends was clearly bright. That move is
+now a rule in the standard repair: when an unsure gap reads dark along the anatomy path, check the straight line
+too, and bridge straight if it is clearly bright (median at least 0.7x the vessel, no 2 mm stretch below 0.5x).
+On development sets 5 and 7, right cases went from 47 to 49 and from 48 to 49, with 0 occlusions filled: real
+gaps read 0.96–1.16x along the straight line, the test occlusions 0.47–0.61x.
+
+**Hard set 10** (seed 10, built and run once):
+
+| Hard set 10 (52 cases) | Right | Occlusions filled |
+|---|---|---|
+| Repair everything | **49** | 0 |
+| qwen3:8b | 48 | 0 |
+| Scripted agent | 41 | 0 |
+| Sure-only | 24 | 0 |
+
+- QC called 2 of the 13 occlusions gaps; the brightness rule sent both to a person.
+- No case on set 10 needed the straight-line rule, so it still needs its own fresh test.
+- Over fresh hard sets 8, 9 and 10: 0 of 39 occlusions filled by any route, right plus sent-to-a-person is
+  52 on every set (no wrong repairs), and 0 of 219 bridged CFD surfaces are more than 0.25 mm too narrow.
+
 ### Narrowings inside a gap (Phase 3)
 
 Brightness tells you a vessel is there, not how wide it is. A straight bridge was sized from the vessel's radius
@@ -788,26 +811,3 @@ git config core.hooksPath .githooks
 ## License
 
 Apache-2.0
-
-### The straight-line rule, and a third fresh check (hard set 10)
-
-On hard set 9, qwen3:8b bridged two real long gaps that the standard repair sent to a person: the CT along the
-anatomy path had one dark 2 mm stretch, but the straight line between the ends was clearly bright. That move is
-now a rule in the standard repair: when an unsure gap reads dark along the anatomy path, check the straight line
-too, and bridge straight if it is clearly bright (median at least 0.7x the vessel, no 2 mm stretch below 0.5x).
-On development sets 5 and 7, right cases went from 47 to 49 and from 48 to 49, with 0 occlusions filled: real
-gaps read 0.96–1.16x along the straight line, the test occlusions 0.47–0.61x.
-
-**Hard set 10** (seed 10, built and run once):
-
-| Hard set 10 (52 cases) | Right | Occlusions filled |
-|---|---|---|
-| Repair everything | **49** | 0 |
-| qwen3:8b | 48 | 0 |
-| Scripted agent | 41 | 0 |
-| Sure-only | 24 | 0 |
-
-- QC called 2 of the 13 occlusions gaps; the brightness rule sent both to a person.
-- No case on set 10 needed the straight-line rule, so it still needs its own fresh test.
-- Over fresh hard sets 8, 9 and 10: 0 of 39 occlusions filled by any route, right plus sent-to-a-person is
-  52 on every set (no wrong repairs), and 0 of 219 bridged CFD surfaces are more than 0.25 mm too narrow.
