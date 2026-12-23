@@ -7,7 +7,8 @@ Uses the stored repaired masks and QC reports (no repair is redone); the centerl
 CenterlineStage, then MeshStage builds and checks the surface. With an answer key, the surface is compared
 with the clean reference mask (minus any occluded stretch): distance from the surface to the reference's
 wall (median and 95th percentile, mm), and on bridged faces the signed distance (below 0 = the surface lies
-inside the true wall there, a false narrowing).
+inside the true wall there, a false narrowing), and at a narrowing inside a gap the signed distance over its
+narrowest half (above 0 = wider than the real lumen: the narrowing was filled in).
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import numpy as np
 from scipy import ndimage
 
 from conductor.audit import AuditLog
-from conductor.benchmark.case import AnswerKey
+from conductor.benchmark.case import AnswerKey, true_reference
 from conductor.core.qc import QCReport
 from conductor.core.surface import CLOSED_END, WALL, write_surface
 from conductor.io import load_nifti
@@ -67,7 +68,7 @@ def run_mesh(bench: Path, run: str, repaired: str = "repaired", limit: int | Non
             row.update(_cap_columns(ctx.surface))
             if cid in manifest and (keys / f"{cid}.json").exists():
                 key = AnswerKey.from_json((keys / f"{cid}.json").read_text())
-                reference = load_nifti(keys / "references" / f"{manifest[cid]['subject']}.nii.gz").data > 0
+                reference = true_reference(load_nifti(keys / "references" / f"{manifest[cid]['subject']}.nii.gz").data, key)
                 row.update(score_surface(ctx.surface, reference, case.mask > 0, key, case.affine))
         rows.append(row)
         print(f"{cid}: {r.status}" + (f" ({'; '.join(r.reasons)})" if r.reasons else ""), flush=True)
@@ -112,6 +113,19 @@ def score_surface(surf, reference, broken, key: AnswerKey, affine) -> dict:
     # (narrower than the vessel), the same sign as the centerline's bridged radius error.
     bv = np.unique(surf.faces[surf.bridged & (surf.face_id == WALL)])
     out["bridged_wall_signed_mm"] = round(float(-np.median(d[bv])), 2) if len(bv) else None
+    # A narrowing inside a gap: the wall over its narrowest half, against the narrowed true wall
+    # (> 0 = wider than the real lumen there: the narrowing was filled in).
+    for f in key.faults:
+        n = f.details.get("narrowing")
+        if not n:
+            continue
+        rel = (vox[wall_v] - np.asarray(f.center_vox, float)) * sp
+        u = np.asarray(n["direction"], float)
+        along = rel @ u
+        perp = np.linalg.norm(rel - along[:, None] * u, axis=1)
+        sel = (np.abs(along) <= n["length_mm"] / 4) & (perp <= 2 * f.details["vessel_radius_mm"] + 1.0)
+        out["narrowing_wall_signed_mm"] = round(float(-np.median(d[wall_v][sel])), 2) if sel.any() else None
+        break
     return out
 
 
@@ -133,6 +147,9 @@ def _summary(rows, name):
     b = num("bridged_wall_signed_mm")
     if b:
         print(f"  bridged wall vs the true wall: {np.median(b):+.2f} mm (n={len(b)}; < 0 = narrower than the vessel)")
+    n = num("narrowing_wall_signed_mm")
+    if n:
+        print(f"  wall at a narrowing vs its true wall: {np.median(n):+.2f} mm (n={len(n)}; > 0 = narrowing filled in)")
     for r in built:
         if r["status"] == "refuse":
             print(f"    {r['case_id']} {r.get('variant', '')}: {r['reasons']}")

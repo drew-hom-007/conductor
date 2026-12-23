@@ -1,7 +1,7 @@
 """Generate the broken-carotid benchmark from TotalSegmentator-dataset scans.
 
 Usage:
-    python examples/public_demo/make_cases.py <dataset dir> <selection csv> <out dir> [seed] [--hard | --v2]
+    python examples/public_demo/make_cases.py <dataset dir> <selection csv> <out dir> [seed] [--hard | --v2 | --narrow]
 
 For every usable scan in the selection CSV (from select_cases.py), the clean arch tree (aorta, trunk,
 subclavians, CCAs) is broken in four ways, with faults only on the common carotids:
@@ -26,6 +26,13 @@ With --v2, the variants copy failures seen in real model outputs:
                            next to the vessel it should be joined to (and the neighbour it shouldn't)
     truncated_short        a CCA cut short at its top end by 8-18 mm (under QC's 20 mm missing-stretch rule)
     truncated_long         a CCA cut short by 22-35 mm
+    control                no faults
+
+With --narrow, gaps over a real narrowing (a stenosis the CT still shows as bright):
+
+    narrowed_gap           a gap (8-12 mm) whose middle 3-5 mm is narrowed to 40-50% of the vessel's radius
+                           in both the label and the CT (an hourglass), so the truth there is narrow
+    plain_gap              a gap of the same length with no narrowing (the repair must still fill it fully)
     control                no faults
 
 Output (the agent only ever sees cases/; keys/ is the answer sheet):
@@ -81,6 +88,11 @@ def plan_for(variant: str, rng: np.random.Generator) -> list[dict]:
         return [{"kind": "truncated_branch", "length_mm": mm(8, 18)}]
     if variant == "truncated_long":
         return [{"kind": "truncated_branch", "length_mm": mm(22, 35)}]
+    if variant == "narrowed_gap":
+        return [{"kind": "narrowed_gap", "length_mm": mm(8, 12), "narrow_mm": mm(3, 5),
+                 "narrow_fraction": round(float(rng.uniform(0.4, 0.5)), 2)}]
+    if variant == "plain_gap":
+        return [{"kind": "gap", "length_mm": mm(8, 12)}]
     if variant == "double_gap":
         return [{"kind": "gap", "length_mm": mm(3, 6)},
                 {"kind": "gap", "length_mm": mm(3, 6), "near_previous_mm": (12.0, 20.0)}]
@@ -90,6 +102,7 @@ def plan_for(variant: str, rng: np.random.Generator) -> list[dict]:
 VARIANTS = ["gap+stray", "occlusion+gap", "missing", "control"]
 HARD_VARIANTS = ["long_gap+near_stray", "faint_occlusion+gap", "double_gap", "control"]
 V2_VARIANTS = ["origin_gap", "truncated_short", "truncated_long", "control"]
+NARROW_VARIANTS = ["narrowed_gap", "plain_gap", "control"]
 
 
 def load_tree(subject: Path):
@@ -108,9 +121,10 @@ def structure_at(labels: np.ndarray, voxel) -> str:
     return TREE[i - 1] if i else "outside the tree"
 
 
-def main(root: Path, selection: Path, out: Path, seed: int = 0, hard: bool = False, v2: bool = False) -> None:
+def main(root: Path, selection: Path, out: Path, seed: int = 0, hard: bool = False, v2: bool = False,
+         narrow: bool = False) -> None:
     subjects = [r["subject"] for r in csv.DictReader(open(selection)) if r["usable"] == "True"]
-    variants = V2_VARIANTS if v2 else HARD_VARIANTS if hard else VARIANTS
+    variants = NARROW_VARIANTS if narrow else V2_VARIANTS if v2 else HARD_VARIANTS if hard else VARIANTS
     jobs = [(s, v) for s in subjects for v in variants]
     numbers = np.random.default_rng(seed).permutation(len(jobs)) + 1  # shuffled case numbers
     (out / "cases").mkdir(parents=True, exist_ok=True)
@@ -148,7 +162,7 @@ def main(root: Path, selection: Path, out: Path, seed: int = 0, hard: bool = Fal
         ct_path = case_dir / "ct.nii.gz"
         if ct_path.is_symlink() or ct_path.exists():
             ct_path.unlink()
-        if any(f.kind == "occlusion" for f in key.faults):
+        if any(f.kind == "occlusion" or "narrowing" in f.details for f in key.faults):  # CT changed
             save_nifti(np.round(new_ct).astype(np.int16), affine, ct_path)
         else:
             os.symlink(os.path.relpath(root / subject / "ct.nii.gz", case_dir), ct_path)
@@ -172,4 +186,4 @@ if __name__ == "__main__":
     if len(args) not in (3, 4):
         sys.exit(__doc__)
     main(Path(args[0]), Path(args[1]), Path(args[2]), int(args[3]) if len(args) == 4 else 0, "--hard" in sys.argv,
-         "--v2" in sys.argv)
+         "--v2" in sys.argv, "--narrow" in sys.argv)
