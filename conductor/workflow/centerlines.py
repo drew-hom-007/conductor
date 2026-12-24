@@ -61,7 +61,9 @@ def run_centerlines(bench: Path, run: str, repaired: str = "repaired") -> None:
             s = score_tree(ctx.tree, ref, key, occluded, removed)
             row.update({k: s[k] for k in ("recall", "precision", "radius_error_mm", "bridged_radius_error_mm",
                                           "bridged_mm", "pieces")},
-                       faults="; ".join(f"{x['fault']}: {x['result']}" for x in s["faults"]))
+                       faults="; ".join(f"{x['fault']}: {x['result']}" for x in s["faults"]),
+                       flow="; ".join(f"{x['fault']}: {x['dp_model_mmHg']} / {x['dp_true_mmHg']}"
+                                      for x in s["faults"] if "dp_model_mmHg" in x))
         rows.append(row)
         print(f"{cid}: {r.status}" + (f" ({'; '.join(r.reasons)})" if r.reasons else ""), flush=True)
     if not rows:
@@ -98,3 +100,25 @@ def _summary(rows, name):
             results[kind][res] += 1
     for kind, counts in results.items():
         print(f"  {kind:22} " + "   ".join(f"{k}: {n}" for k, n in sorted(counts.items())))
+    _flow_summary(scored)
+
+
+def _flow_summary(scored):
+    """Pressure drop through each repaired gap (model vs true vessel) and through filled occlusions."""
+    gaps, occl = [], []
+    for r in scored:
+        for item in filter(None, r.get("flow", "").split("; ")):
+            kind, vals = item.split(": ", 1)
+            model, true = (None if v == "None" else float(v) for v in vals.split(" / "))
+            if kind == "gap" and model is not None and true is not None:
+                gaps.append(model - true)
+            elif kind == "occlusion" and model is not None:
+                occl.append(model)
+    if gaps:
+        e = np.abs(gaps)
+        print(f"  flow, bridged gaps (n={len(gaps)}): pressure drop error median {np.median(e):.2f} mmHg, "
+              f"max {e.max():.2f}; model higher than truth (too narrow) in {sum(g > 0.5 for g in gaps)}, "
+              f"lower (too wide) in {sum(g < -0.5 for g in gaps)} (by > 0.5 mmHg)")
+    print(f"  flow, filled occlusions: {len(occl)}" + (
+        f" (the model sends flow down a blocked vessel; pressure drop there {np.median(occl):.2f} mmHg)"
+        if occl else ""))
