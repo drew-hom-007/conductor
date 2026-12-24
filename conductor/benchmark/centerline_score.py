@@ -14,6 +14,9 @@ Per fault in the answer key:
                       without saying it was bridged, "open" if it doesn't cross it
     occlusion         "stops, tagged" / "stops" / "runs through" (the last is the dangerous one)
     missing/truncated share of the removed branch's reference centerline that is back
+Flow impact (conductor.core.flow), for gaps the tree crosses and occlusions it runs through:
+    dp_model_mmHg     pressure drop through the stretch in the tree, at a typical carotid flow
+    dp_true_mmHg      the same through the true vessel (None for an occlusion: it carries no flow)
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from scipy.spatial import cKDTree
 
 from conductor.benchmark.case import AnswerKey
 from conductor.core.centerline_tree import BRIDGED, OCCLUSION_END, CenterlineTree, extract_tree
+from conductor.core.flow import pressure_drop, stretch
 
 
 def reference_tree(reference, broken, key: AnswerKey) -> tuple[CenterlineTree, np.ndarray, np.ndarray]:
@@ -69,20 +73,31 @@ def score_tree(tree: CenterlineTree, ref: CenterlineTree, key: AnswerKey, occlud
     for f in key.faults:
         c = np.asarray(f.center_vox, float)
         near = lambda p, mm: len(p) and bool((np.linalg.norm((p - c) * sp, axis=1) <= mm).any())  # noqa: E731
+        flow = {}
         if f.kind == "gap" and removed[f.center_vox]:
             region = ndimage.binary_dilation(removed == removed[f.center_vox], iterations=1)
             crosses = bool(region[tuple(pts.T)].any())
             tagged = bool(len(bridged)) and bool(region[tuple(bridged.T)].any())
             result = "tagged" if tagged else ("untagged" if crosses else "open")
+            if crosses:
+                flow = {"dp_model_mmHg": _dp(tree, region), "dp_true_mmHg": _dp(ref, region)}
         elif f.kind == "occlusion":
             through = bool(occluded[tuple(pts.T)].any())
             result = "runs through" if through else ("stops, tagged" if near(stops, 15.0) else "stops")
+            if through:
+                flow = {"dp_model_mmHg": _dp(tree, occluded), "dp_true_mmHg": None}
         elif f.kind in ("missing_branch", "truncated_branch") and removed[f.center_vox]:
             lost = removed == removed[f.center_vox]
             in_lost = lost[tuple(rpts.T)]
             result = round(float(matched[in_lost].mean()), 3) if in_lost.any() else None
         else:
             continue
-        faults.append({"fault": f.kind, "result": result})
+        faults.append({"fault": f.kind, "result": result, **flow})
     out["faults"] = faults
     return out
+
+
+def _dp(tree: CenterlineTree, region) -> float | None:
+    """Pressure drop (mmHg) through the part of the tree in `region`, or None if the tree isn't there."""
+    s = stretch(tree, region)
+    return pressure_drop(*s)["total_mmHg"] if s else None

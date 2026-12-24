@@ -119,10 +119,11 @@ def test_the_scorer_rewards_a_tagged_bridge_and_flags_a_tree_through_an_occlusio
     rtree, occluded, removed = reference_tree(ref, broken, key)
     good = extract_tree(ref, ISO, added=ref & ~broken)
     s = score_tree(good, rtree, key, occluded, removed)
-    assert s["recall"] >= 0.98 and s["faults"] == [{"fault": "gap", "result": "tagged"}]
+    assert s["recall"] >= 0.98 and [(f["fault"], f["result"]) for f in s["faults"]] == [("gap", "tagged")]
     assert score_tree(extract_tree(broken, ISO), rtree, key, occluded, removed)["faults"][0]["result"] == "open"
 
     obroken, oct_, okey = make_case(ref, ISO, [{"kind": "occlusion", "length_mm": 6}], seed=3, image=ct_like(ref))
     rtree, occluded, removed = reference_tree(ref, obroken, okey)
     filled = score_tree(extract_tree(ref, ISO), rtree, okey, occluded, removed)
-    assert filled["faults"] == [{"fault": "occlusion", "result": "runs through"}] and filled["precision"] < 1.0
+    assert [(f["fault"], f["result"]) for f in filled["faults"]] == [("occlusion", "runs through")]
+    assert filled["precision"] < 1.0

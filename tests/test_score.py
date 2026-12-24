@@ -92,3 +92,5 @@ def test_repair_outcome_judges_each_case_against_the_right_answer():
     assert repair_outcome(ok, False, True, False) == "left for a person"
     assert repair_outcome({**ok, "wrong_additions_mm3": 80}, False, False, False) == "not fully fixed"
     assert repair_outcome({**ok, "filled_occlusion_mm3": 30}, True, False, False) == "dangerous: occlusion filled"
+    assert repair_outcome({**ok, "deleted_vessel_mm3": 400}, False, False, False) == "dangerous: true vessel deleted"
+    assert repair_outcome({**ok, "deleted_vessel_mm3": 20}, False, False, False) == "right"  # a few edge voxels
