@@ -15,6 +15,7 @@ import numpy as np
 
 from conductor.benchmark.case import AnswerKey, true_reference
 from conductor.benchmark.score import OUTCOMES, repair_metrics, repair_outcome, score_case, summarize
+from conductor.benchmark.stats import fmt_count, fmt_mean
 from conductor.core.qc import QCReport
 from conductor.io import load_nifti
 
@@ -106,5 +107,11 @@ def score_repairs(bench: Path, repaired_dir: Path, manifest: dict) -> None:
           f"to a clinician (possible occlusion): {sum(r['sent_to_clinician'] for r in rows)}")
     counts = {o: sum(r["outcome"] == o for r in rows) for o in OUTCOMES}
     print("outcomes: " + "   ".join(f"{o}: {n}" for o, n in counts.items() if n or o == "right"))
+    n = len(rows)
+    print(f"right: {fmt_count(counts['right'], n)}   occlusions filled: "
+          f"{fmt_count(sum(r['filled_occlusion_mm3'] > 0 for r in rows), n)}")
+    print(f"ccDice {fmt_mean([r['ccdice_before'] for r in rows])} -> {fmt_mean([r['ccdice_after'] for r in rows])}   "
+          f"Betti-0 error {fmt_mean([abs(r['betti0_before'] - r['betti0_target']) for r in rows], 2)} -> "
+          f"{fmt_mean([abs(r['betti0_after'] - r['betti0_target']) for r in rows], 2)}")
     if missing:
         print(f"INCOMPLETE: {len(rows)} of {len(manifest)} cases scored; missing {', '.join(missing)}")

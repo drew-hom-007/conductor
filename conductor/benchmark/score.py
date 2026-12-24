@@ -27,6 +27,7 @@ from conductor.benchmark.case import AnswerKey
 from conductor.core.cldice import cldice, dice
 from conductor.core.connectivity import count_pieces
 from conductor.core.qc import Finding
+from conductor.core.topology import betti0, ccdice
 
 BASE_TOLERANCE_MM = {"gap": 10.0, "occlusion": 10.0, "stray_piece": 10.0, "missing_branch": 50.0,
                      "truncated_branch": 50.0}
@@ -129,6 +130,9 @@ def repair_metrics(repaired, broken, reference, key: AnswerKey) -> dict:
         "cldice_before": round(before.cldice, 4), "cldice_after": round(after.cldice, 4),
         "pieces_before": count_pieces(broken), "pieces_after": count_pieces(repaired),
         "pieces_target": count_pieces(target),
+        # Literature scores (26-connectivity), for comparison with other repair methods.
+        "ccdice_before": round(ccdice(broken, target), 4), "ccdice_after": round(ccdice(repaired, target), 4),
+        "betti0_before": betti0(broken), "betti0_after": betti0(repaired), "betti0_target": betti0(target),
         "wrong_additions_mm3": round(float((repaired & ~broken & ~near_reference).sum() * vox), 1),
         "filled_occlusion_mm3": round(float((repaired & occluded).sum() * vox), 1),
         "branch_recovered": round(float((repaired & lost).sum() / lost.sum()), 3) if lost.any() else None,
