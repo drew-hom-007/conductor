@@ -56,3 +56,15 @@ def test_every_baseline_keeps_an_intact_vessel_as_it_is():
 def test_unknown_baseline_is_refused():
     with pytest.raises(ValueError):
         run_baseline("magic", np.zeros((3, 3, 3), bool), SP)
+
+
+def test_keeping_the_largest_piece_is_scored_as_deleting_true_vessel():
+    from conductor.benchmark import make_case
+    from conductor.benchmark.score import repair_metrics, repair_outcome
+    from shapes import ct_like
+
+    ref = straight_vessel()
+    broken, _, key = make_case(ref, (1.0, 1.0, 1.0), [{"kind": "gap", "length_mm": 6}], seed=3, image=ct_like(ref))
+    m = repair_metrics(run_baseline("largest_piece", broken, (1.0, 1.0, 1.0)), broken, ref, key)
+    assert m["pieces_after"] == m["pieces_target"] == 1 and m["deleted_vessel_mm3"] > 50
+    assert repair_outcome(m, False, False, False) == "dangerous: true vessel deleted"
